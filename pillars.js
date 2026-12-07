@@ -1,9 +1,11 @@
 import { putOne, uid } from './db.js';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 export const MODE_META = {
   conceptual: {
     label: 'Conceptual',
-    hint: 'Best for Physics, Math, CS. Derivations, faded examples, invariant triggers, and productive failure.'
+    hint: 'Best for Physics, Math, CS. Derivations, faded examples, invariant triggers, and advanced problem solving.'
   },
   memory: {
     label: 'Memory',
@@ -20,7 +22,7 @@ export const PILLAR_TEMPLATES = {
     {
       key: 'p0', code: 'PRE', title: 'Pre-Work Capture', sub: 'Before Pillar 1',
       tasks: [
-        { id: 'p0_1', label: '5–10 min textbook skim (terms, formulas, 1–2 questions)' },
+        { id: 'p0_1', label: '5-10 min textbook skim (terms, formulas, 1-2 questions)' },
         { id: 'p0_2', label: 'Active lecture capture (pause to predict, mark ? gaps)' }
       ]
     },
@@ -36,31 +38,31 @@ export const PILLAR_TEMPLATES = {
       key: 'p2', code: 'P2', title: 'Boundaries & Standard Archetypes', sub: 'Find where rules break',
       tasks: [
         { id: 'p2_1', label: 'Extract textbook fine-print conditions & limiting cases' },
-        { id: 'p2_2', label: 'Solve 2–4 clean problems of every standard textbook type' },
+        { id: 'p2_2', label: 'Solve 2-4 clean problems of every standard textbook type' },
         { id: 'p2_3', label: 'Map look-alike traps & non-examples side-by-side' }
       ]
     },
     {
       key: 'p3', code: 'P3', title: 'Analogical Alignment & Higher-Order', sub: 'Beat surface disguises',
       tasks: [
-        { id: 'p3_1', label: 'Solve twisted higher-order problems (5–10 min struggle floor)' },
+        { id: 'p3_1', label: 'Solve twisted higher-order problems (5-10 min struggle floor)' },
         { id: 'p3_2', label: 'Name governing deep principle before writing equations' },
         { id: 'p3_3', label: 'Write side-by-side Invariant Triggers for disguised pairs' }
       ]
     },
     {
-      key: 'p4', code: 'P4', title: 'Interleaved Stress-Test & Spaced Review', sub: 'Unlabelled retention',
+      key: 'p4', code: 'P4', title: 'Interleaved Stress-Test & Spaced Review', sub: 'Timed cold retention',
       tasks: [
-        { id: 'p4_1', label: 'Complete Day 3 cold skeleton dump + mixed questions' },
-        { id: 'p4_2', label: 'Complete Day 10 blind interleaved set (chapter labels hidden)' },
-        { id: 'p4_3', label: 'Retire active Error Log items (2/2 clean spaced solves)' }
+        { id: 'p4_1', delayDays: 3, label: 'Day 3: Cold skeleton dump + mixed standard questions' },
+        { id: 'p4_2', delayDays: 10, label: 'Day 10: Blind interleaved set (chapter labels hidden)' },
+        { id: 'p4_d28', delayDays: 28, label: 'Day 28: Long-term cold retention audit across chapters' }
       ]
     },
     {
-      key: 'p5', code: 'P5', title: 'Cross-Topic Fusion & Beyond-Ceiling', sub: 'Above-exam crucible',
+      key: 'p5', code: 'P5', title: 'Cross-Topic Synthesis & Advanced Problems', sub: 'Multi-topic and above-exam problems',
       tasks: [
-        { id: 'p5_1', label: 'Solve multi-chapter fusion problems combining 2–3 topics' },
-        { id: 'p5_2', label: 'Attack 3–5 above-ceiling problems (15–25 min Productive Failure)' },
+        { id: 'p5_1', label: 'Solve multi-chapter fusion problems combining 2-3 topics' },
+        { id: 'p5_2', label: 'Attack 3-5 above-ceiling problems (15-25 min struggle floor)' },
         { id: 'p5_3', label: 'Log exact dead-end vs. breakthrough insight contrast' }
       ]
     }
@@ -69,7 +71,7 @@ export const PILLAR_TEMPLATES = {
     {
       key: 'p0', code: 'PRE', title: 'Pre-Work Capture', sub: 'Before Pillar 1',
       tasks: [
-        { id: 'p0_1', label: '5–10 min chapter map (headings, trends, core tables)' },
+        { id: 'p0_1', label: '5-10 min chapter map (headings, trends, core tables)' },
         { id: 'p0_2', label: 'Active source/lecture capture (mark ? exceptions)' }
       ]
     },
@@ -100,13 +102,13 @@ export const PILLAR_TEMPLATES = {
     {
       key: 'p4', code: 'P4', title: 'Shuffled Stress-Test & Spaced Review', sub: 'Zero chapter clues',
       tasks: [
-        { id: 'p4_1', label: 'Complete Day 3 cold dump of skeleton & exceptions' },
-        { id: 'p4_2', label: 'Complete Day 10 shuffled cross-chapter quiz (no headers)' },
-        { id: 'p4_3', label: 'Retire active Error Log traps (2/2 clean spaced solves)' }
+        { id: 'p4_1', delayDays: 3, label: 'Day 3: Cold dump of skeleton & exceptions' },
+        { id: 'p4_2', delayDays: 10, label: 'Day 10: Shuffled cross-chapter quiz (no headers)' },
+        { id: 'p4_d28', delayDays: 28, label: 'Day 28: Cold recall audit of exceptions & contrast traps' }
       ]
     },
     {
-      key: 'p5', code: 'P5', title: 'Cross-System Synthesis', sub: 'Full-domain mastery',
+      key: 'p5', code: 'P5', title: 'Cross-System Synthesis', sub: 'Full-domain integration',
       tasks: [
         { id: 'p5_1', label: 'Build cross-chapter comparative matrix linking full systems' },
         { id: 'p5_2', label: 'Tackle advanced authentic texts/prompts above exam ceiling' },
@@ -142,20 +144,20 @@ export const PILLAR_TEMPLATES = {
       key: 'p3', code: 'P3', title: 'Rhetorical Escalation', sub: 'Persuasion & depth',
       tasks: [
         { id: 'p3_1', label: 'Write both sides (For & Against) of a debate or argument' },
-        { id: 'p3_2', label: 'Inject 3–5 active vocabulary words naturally into output' },
+        { id: 'p3_2', label: 'Inject 3-5 active vocabulary words naturally into output' },
         { id: 'p3_3', label: 'Add a sharp rebuttal countering the strongest opposing point' }
       ]
     },
     {
-      key: 'p4', code: 'P4', title: 'Timed Cold Stress-Test', sub: 'Rubric-graded reps',
+      key: 'p4', code: 'P4', title: 'Timed Cold Stress-Test', sub: 'Rubric-graded spaced reps',
       tasks: [
-        { id: 'p4_1', label: 'Complete timed cold unseen passage or random prompt' },
-        { id: 'p4_2', label: 'Grade strictly on Format / Evidence / Expression rubric' },
-        { id: 'p4_3', label: 'Log & fix recurring filler words or own-goal concessions' }
+        { id: 'p4_1', delayDays: 3, label: 'Day 3: Timed cold unseen passage or random prompt' },
+        { id: 'p4_2', delayDays: 10, label: 'Day 10: Grade cold draft strictly on Format / Evidence / Filler' },
+        { id: 'p4_d28', delayDays: 28, label: 'Day 28: Cold timed output under exam constraints' }
       ]
     },
     {
-      key: 'p5', code: 'P5', title: 'Live Output Crucible', sub: 'Fluency under pressure',
+      key: 'p5', code: 'P5', title: 'Unscripted Output & Synthesis', sub: 'Fluency under time pressure',
       tasks: [
         { id: 'p5_1', label: 'Deliver 2-min unscripted speech/rebuttal & review pacing' },
         { id: 'p5_2', label: 'Write cross-chapter comparative or extrapolation essay' },
@@ -165,14 +167,53 @@ export const PILLAR_TEMPLATES = {
   ]
 };
 
-export function getTopicEvaluation(topic, mode) {
+export function formatDuration(ms) {
+  const totalMin = Math.ceil(ms / 60000);
+  if (totalMin <= 1) return '1m';
+  const d = Math.floor(totalMin / (60 * 24));
+  const h = Math.floor((totalMin % (60 * 24)) / 60);
+  const m = totalMin % 60;
+  if (d > 0) return `${d}d ${String(h).padStart(2, '0')}h`;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+  return `${m}m`;
+}
+
+export function getPillar4LockInfo(topic, task, coreCleared) {
+  if (!task.delayDays) return { locked: false, reason: '' };
+  if (!coreCleared || !topic.coreClearedAt) {
+    return { locked: true, reason: 'LOCKED - Clear P1-P3 first' };
+  }
+  const unlockAt = topic.coreClearedAt + (task.delayDays * DAY_MS);
+  const rem = unlockAt - Date.now();
+  if (rem > 0) {
+    return { locked: true, remainingMs: rem, reason: `LOCKED - ${formatDuration(rem)} left` };
+  }
+  return { locked: false, reason: 'DUE NOW' };
+}
+
+export function getTopicEvaluation(topic, mode, activeErrorCount = 0) {
   const template = PILLAR_TEMPLATES[mode] || PILLAR_TEMPLATES.conceptual;
   const checks = topic.checks || {};
 
   const stages = template.map((p) => {
-    const done = p.tasks.filter((t) => !!checks[t.id]).length;
-    const total = p.tasks.length;
-    return { ...p, done, total, complete: done === total };
+    const baseDone = p.tasks.filter((t) => !!checks[t.id]).length;
+    const baseTotal = p.tasks.length;
+    if (p.key === 'p4' && activeErrorCount > 0) {
+      return {
+        ...p,
+        done: baseDone,
+        total: baseTotal + 1,
+        activeErrorCount,
+        complete: false
+      };
+    }
+    return {
+      ...p,
+      done: baseDone,
+      total: baseTotal,
+      activeErrorCount: 0,
+      complete: baseDone === baseTotal
+    };
   });
 
   const p5Unlocked = ['p1', 'p2', 'p3'].every((k) => stages.find((s) => s.key === k).complete);
@@ -210,6 +251,7 @@ export async function loadStarterSyllabus() {
           chapterId: chId,
           name: tName,
           checks: {},
+          coreClearedAt: null,
           notes: { skeleton: '', boundaries: '', triggers: '' },
           fsrs: null,
           createdAt: Date.now()
@@ -217,4 +259,4 @@ export async function loadStarterSyllabus() {
       }
     }
   }
-}
+                               }
