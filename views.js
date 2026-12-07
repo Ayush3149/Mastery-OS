@@ -1,5 +1,5 @@
-import { getAll, getOne, getByIndex, getStorageInfo } from './db.js';
-import { MODE_META, getTopicEvaluation } from './pillars.js';
+import { getAll, getOne, getByIndex, putOne, getStorageInfo } from './db.js';
+import { MODE_META, getPillar4LockInfo, getTopicEvaluation } from './pillars.js';
 import { renderErrorsView } from './errors.js';
 
 export function esc(str = '') {
@@ -9,6 +9,14 @@ export function esc(str = '') {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function activeErrorCountByTopic(errors) {
+  const map = {};
+  for (const e of errors) {
+    if (!e.archived) map[e.topicId] = (map[e.topicId] || 0) + 1;
+  }
+  return map;
 }
 
 export async function renderView(state, dom) {
@@ -37,19 +45,21 @@ async function renderSubjectsDashboard(dom) {
   dom.elAction.classList.remove('hidden');
   dom.elAction.dataset.action = 'add-subject';
 
-  const [subjects, chapters, topics] = await Promise.all([
+  const [subjects, chapters, topics, errors] = await Promise.all([
     getAll('subjects'),
     getAll('chapters'),
-    getAll('topics')
+    getAll('topics'),
+    getAll('errors')
   ]);
 
+  const errCounts = activeErrorCountByTopic(errors);
   let masteredTopics = 0;
   let coreCleared = 0;
   const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
 
   for (const t of topics) {
     const mode = subMap[t.subjectId]?.mode || 'conceptual';
-    const ev = getTopicEvaluation(t, mode);
+    const ev = getTopicEvaluation(t, mode, errCounts[t.id] || 0);
     if (ev.clearedCore) coreCleared++;
     if (ev.mastered) masteredTopics++;
   }
@@ -57,7 +67,7 @@ async function renderSubjectsDashboard(dom) {
   let html = `
     <div class="stats-strip">
       <div class="stat-box"><div class="stat-value">${topics.length}</div><div class="stat-label">Topics</div></div>
-      <div class="stat-box"><div class="stat-value">${coreCleared}</div><div class="stat-label">P1–P3 Ready</div></div>
+      <div class="stat-box"><div class="stat-value">${coreCleared}</div><div class="stat-label">P1-P3 Ready</div></div>
       <div class="stat-box"><div class="stat-value">${masteredTopics}</div><div class="stat-label">Mastered</div></div>
     </div>
   `;
@@ -79,7 +89,7 @@ async function renderSubjectsDashboard(dom) {
       const subChs = chapters.filter((c) => c.subjectId === sub.id);
       const subTops = topics.filter((t) => t.subjectId === sub.id);
       const avgPct = subTops.length
-        ? Math.round(subTops.reduce((sum, t) => sum + getTopicEvaluation(t, sub.mode).pct, 0) / subTops.length)
+        ? Math.round(subTops.reduce((sum, t) => sum + getTopicEvaluation(t, sub.mode, errCounts[t.id] || 0).pct, 0) / subTops.length)
         : 0;
       const modeLabel = MODE_META[sub.mode]?.label || 'Conceptual';
 
@@ -110,10 +120,12 @@ async function renderSubjectView(state, dom) {
     return renderSubjectsDashboard(dom);
   }
 
-  const [chapters, topics] = await Promise.all([
+  const [chapters, topics, errors] = await Promise.all([
     getByIndex('chapters', 'by_subject', subject.id),
-    getByIndex('topics', 'by_subject', subject.id)
+    getByIndex('topics', 'by_subject', subject.id),
+    getAll('errors')
   ]);
+  const errCounts = activeErrorCountByTopic(errors);
 
   dom.elBack.classList.remove('hidden');
   dom.elTitle.textContent = subject.name;
@@ -141,7 +153,7 @@ async function renderSubjectView(state, dom) {
     html += `<div class="section-label">Chapters (${chapters.length})</div><div class="card-list">`;
     for (const ch of chapters) {
       const chTops = topics.filter((t) => t.chapterId === ch.id);
-      const evals = chTops.map((t) => getTopicEvaluation(t, subject.mode));
+      const evals = chTops.map((t) => getTopicEvaluation(t, subject.mode, errCounts[t.id] || 0));
       const pct = evals.length ? Math.round(evals.reduce((a, e) => a + e.pct, 0) / evals.length) : 0;
       const ready = evals.length > 0 && evals.every((e) => e.clearedCore);
 
@@ -164,19 +176,20 @@ async function renderSubjectView(state, dom) {
   }
   dom.elMain.innerHTML = html;
 }
-
 async function renderChapterView(state, dom) {
-  const [subject, chapter] = await Promise.all([
+  const [subject, chapter, errors] = await Promise.all([
     getOne('subjects', state.subjectId),
-    getOne('chapters', state.chapterId)
+    getOne('chapters', state.chapterId),
+    getAll('errors')
   ]);
   if (!subject || !chapter) {
     state.chapterId = null;
     return renderSubjectView(state, dom);
   }
 
+  const errCounts = activeErrorCountByTopic(errors);
   const topics = await getByIndex('topics', 'by_chapter', chapter.id);
-  const evals = topics.map((t) => ({ topic: t, ev: getTopicEvaluation(t, subject.mode) }));
+  const evals = topics.map((t) => ({ topic: t, ev: getTopicEvaluation(t, subject.mode, errCounts[t.id] || 0) }));
   const allClearedP3 = evals.length > 0 && evals.every((x) => x.ev.clearedCore);
 
   dom.elBack.classList.remove('hidden');
@@ -196,9 +209,9 @@ async function renderChapterView(state, dom) {
     html += `
       <div class="banner ${chapter.compressionDone ? 'done' : ''}">
         <h3>${chapter.compressionDone ? 'Chapter Compression Cleared' : 'Chapter Compression Unlocked'}</h3>
-        <p>Every topic cleared Pillars 1–3. Compress this chapter onto a single 1-Page Layer 2 Trigger Sheet and run multi-topic fusion.</p>
+        <p>Every topic cleared Pillars 1-3. Compress this chapter onto a single 1-Page Layer 2 Trigger Sheet and run multi-topic fusion.</p>
         <button class="btn ${chapter.compressionDone ? '' : 'btn-primary'}" data-toggle-compression="${esc(chapter.id)}">
-          ${chapter.compressionDone ? '✓ Trigger Sheet & Fusion Completed' : 'Mark Layer 2 Trigger Sheet Done'}
+          ${chapter.compressionDone ? 'Trigger Sheet & Fusion Completed' : 'Mark Layer 2 Trigger Sheet Done'}
         </button>
       </div>
     `;
@@ -218,7 +231,7 @@ async function renderChapterView(state, dom) {
       const dots = ev.stages.map((s) => {
         const locked = s.key === 'p5' && !ev.p5Unlocked;
         const cls = locked ? 'locked' : s.complete ? 'done' : s.done > 0 ? 'partial' : '';
-        return `<span class="p-dot ${cls}">${esc(s.code)}${locked ? ' 🔒' : ''}</span>`;
+        return `<span class="p-dot ${cls}">${esc(s.code)}</span>`;
       }).join('');
 
       html += `
@@ -252,7 +265,13 @@ async function renderTopicView(state, dom) {
   }
 
   const activeErrCount = topicErrors.filter((e) => !e.archived).length;
-  const ev = getTopicEvaluation(topic, subject.mode);
+  const ev = getTopicEvaluation(topic, subject.mode, activeErrCount);
+
+  if (ev.clearedCore && !topic.coreClearedAt) {
+    topic.coreClearedAt = Date.now();
+    await putOne('topics', topic);
+  }
+
   if (state.openPillars[topic.id] === undefined) {
     const firstOpen = ev.stages.find((s) => !s.complete && (s.key !== 'p5' || ev.p5Unlocked));
     state.openPillars[topic.id] = firstOpen ? firstOpen.key : 'p1';
@@ -269,7 +288,7 @@ async function renderTopicView(state, dom) {
         <div>
           <span class="badge badge-${esc(subject.mode)}">${esc(MODE_META[subject.mode]?.label || 'Conceptual')} Mode</span>
           <p class="card-meta" style="margin-top:8px;">
-            ${ev.mastered ? 'All 5 mastery pillars cleared.' : ev.p5Unlocked ? 'Pillar 5 Crucible unlocked.' : 'Clear Pillars 1, 2 & 3 to unlock Pillar 5.'}
+            ${ev.mastered ? 'All 5 mastery pillars cleared.' : ev.p5Unlocked ? 'Pillar 5 unlocked.' : 'Clear Pillars 1, 2, and 3 to unlock Pillar 5.'}
             ${activeErrCount > 0 ? ` · ${activeErrCount} active error${activeErrCount === 1 ? '' : 's'}` : ''}
           </p>
         </div>
@@ -300,7 +319,7 @@ async function renderTopicView(state, dom) {
               <div class="pillar-sub">${esc(stage.sub)}</div>
             </div>
           </div>
-          <span class="pillar-count">${isLocked ? '🔒 Locked' : `${stage.done}/${stage.total}`}</span>
+          <span class="pillar-count">${isLocked ? 'LOCKED' : `${stage.done}/${stage.total}`}</span>
         </button>
     `;
 
@@ -311,15 +330,55 @@ async function renderTopicView(state, dom) {
           .filter((k) => !ev.stages.find((s) => s.key === k).complete)
           .map((k) => k.toUpperCase())
           .join(', ');
-        html += `<div class="lock-notice">Anti-Overconfidence Lock: finish ${esc(missing)} before entering the Beyond-Ceiling Crucible.</div>`;
+        html += `<div class="lock-notice">Prerequisite Gate: Complete ${esc(missing)} before starting Pillar 5.</div>`;
       } else {
         for (const task of stage.tasks) {
           const checked = !!(topic.checks && topic.checks[task.id]);
+          const lock = stage.key === 'p4'
+            ? getPillar4LockInfo(topic, task, ev.clearedCore)
+            : { locked: false, reason: '' };
+          const isTaskLocked = !checked && lock.locked;
+          const confirmAttr = stage.key === 'p4' && checked ? 'data-confirm-uncheck="1"' : '';
+          const statusHtml = stage.key === 'p4'
+            ? (checked
+              ? '<div class="task-status done">COMPLETED</div>'
+              : isTaskLocked
+                ? `<div class="task-status locked">${esc(lock.reason)}</div>`
+                : '<div class="task-status ready">DUE NOW</div>')
+            : '';
+
+          if (isTaskLocked) {
+            html += `
+              <div class="task-row locked" data-locked-msg="${esc(lock.reason)}">
+                <input type="checkbox" disabled />
+                <div class="task-body">
+                  <span class="task-text">${esc(task.label)}</span>
+                  ${statusHtml}
+                </div>
+              </div>
+            `;
+          } else {
+            html += `
+              <label class="task-row ${checked ? 'checked' : ''}">
+                <input type="checkbox" data-check-task="${esc(task.id)}" data-pillar-key="${esc(stage.key)}" ${confirmAttr} ${checked ? 'checked' : ''} />
+                <div class="task-body">
+                  <span class="task-text">${esc(task.label)}</span>
+                  ${statusHtml}
+                </div>
+              </label>
+            `;
+          }
+        }
+
+        if (stage.key === 'p4' && activeErrCount > 0) {
           html += `
-            <label class="task-row ${checked ? 'checked' : ''}">
-              <input type="checkbox" data-check-task="${esc(task.id)}" ${checked ? 'checked' : ''} />
-              <span class="task-text">${esc(task.label)}</span>
-            </label>
+            <div class="task-auto-row">
+              <div class="task-body">
+                <span class="task-text">Retire active errors for this topic (${activeErrCount} remaining)</span>
+                <div class="task-status locked">AUTO-TRACKED - Clears at 2/2 in Error Log</div>
+              </div>
+              <button type="button" class="btn-ghost-sm" data-jump-errors="${esc(subject.id)}">Open Log</button>
+            </div>
           `;
         }
       }
@@ -374,14 +433,16 @@ async function renderSettingsView(dom) {
     <div class="card">
       <h3 class="card-title">Build Progress</h3>
       <p class="card-meta" style="margin-top:6px;">
-        ✓ Pass 1: Syllabus Tree, Subject Modes, Pillar Gates & JSON Backup<br/>
-        ✓ Pass 2A: Diagnostic Error Log (2/2 Anti-Cheat & Offline Photos)<br/>
-        ○ Pass 2B: Pillar Session Runner (Struggle Floor & Word Guardrail)<br/>
-        ○ Pass 2C: Dual-Layer Note Vault<br/>
-        ○ Pass 3: Offline FSRS & Blind Interleaved Builder<br/>
-        ○ Pass 4: Standalone Phone PWA Install<br/>
-        ○ Pass 5: Gemini BYOK AI Critic & Question Engine
+        [DONE] Pass 1: Syllabus Tree, Subject Modes, Pillar Gates & JSON Backup<br/>
+        [DONE] Pass 2A: Diagnostic Error Log (2/2 Strict Timer & Relapse Tracking)<br/>
+        [DONE] Patch B: Strict Pillar 4 Timers & Auto Error Gate<br/>
+        [NEXT] Patch C: Academics/Personal Split, Custom Mode & Stat Drill-Downs<br/>
+        [NEXT] Pass 2B: Session Runner (Struggle Floor & Word Guardrail)<br/>
+        [NEXT] Pass 2C: Dual-Layer Note Vault<br/>
+        [NEXT] Pass 3: Offline FSRS & Blind Interleaved Review<br/>
+        [NEXT] Pass 4: Standalone Phone PWA Install<br/>
+        [NEXT] Pass 5: Gemini BYOK AI Critic & Question Engine
       </p>
     </div>
   `;
-            }
+}
