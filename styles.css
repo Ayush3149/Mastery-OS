@@ -791,4 +791,33 @@ html, body {
   gap: 8px;
   align-items: center;
 }
+/* Patch A: 3-Tab Filter, Relapse Badges & Action Split */
+.pill-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.err-action-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.badge-danger {
+  background: var(--danger-soft);
+  color: #FCA5A5;
+}
+
+.btn-locked {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--muted);
+}
+
+.modal-sheet {
+  max-height: 90dvh;
+  overflow-y: auto;
+}
 
