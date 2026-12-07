@@ -1,17 +1,39 @@
 import { getAll, getOne, putOne, deleteOne, uid } from './db.js';
 
+const LOCK_MS = 24 * 60 * 60 * 1000;
+
 const TAG_SETS = {
   stem: [
-    { value: 'P1', label: 'P1 · Concept / Architecture Gap', cls: 'tag-p1' },
-    { value: 'P2', label: 'P2 · Missed Boundary / Exception', cls: 'tag-p2' },
-    { value: 'P3', label: 'P3 · Fooled by Surface Disguise', cls: 'tag-p3' }
+    { value: 'P1', label: 'P1 - Concept / Architecture Gap' },
+    { value: 'P2', label: 'P2 - Missed Boundary / Exception' },
+    { value: 'P3', label: 'P3 - Fooled by Surface Disguise' }
   ],
   expression: [
-    { value: 'Format', label: 'Format · Structure / Word Limit', cls: 'tag-p1' },
-    { value: 'Evidence', label: 'Evidence · Weak Logic / Text', cls: 'tag-p2' },
-    { value: 'Filler', label: 'Filler · Own-Goal / Fluff / Grammar', cls: 'tag-p3' }
+    { value: 'Format', label: 'Format - Structure / Word Limit' },
+    { value: 'Evidence', label: 'Evidence - Weak Logic / Text' },
+    { value: 'Filler', label: 'Filler - Own-Goal / Fluff / Grammar' }
   ]
 };
+
+const PLACEHOLDERS = {
+  conceptual: {
+    trap: 'e.g., Applied formula outside its validity condition',
+    question: 'e.g., NCERT Ex 5.3 Q12 / PYQ',
+    fix: 'Exact invariant rule or condition check to apply first'
+  },
+  memory: {
+    trap: 'e.g., Reversed periodic or system exception order',
+    question: 'e.g., NCERT Table / Ch.3 Drill',
+    fix: 'Causal link or contrast anchor to lock this exception'
+  },
+  expression: {
+    trap: 'e.g., Conceded opponent premise or blew 150-word cap',
+    question: 'e.g., Debate on AI Regulation / Unseen Passage',
+    fix: 'Exact structural pivot or tighter phrasing rule'
+  }
+};
+
+let modalCache = { subjects: [], chapters: [], topics: [] };
 
 function esc(str = '') {
   return String(str)
@@ -24,20 +46,43 @@ function esc(str = '') {
 
 function localToday() {
   const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 function tagsForMode(mode) {
   return mode === 'expression' ? TAG_SETS.expression : TAG_SETS.stem;
 }
 
+function placeholdersForMode(mode) {
+  return PLACEHOLDERS[mode] || PLACEHOLDERS.conceptual;
+}
+
 function tagClass(tag) {
   if (tag === 'P1' || tag === 'Format') return 'tag-p1';
   if (tag === 'P2' || tag === 'Evidence') return 'tag-p2';
   return 'tag-p3';
+}
+
+function getRemainingLockMs(err) {
+  if (err.archived || (err.cleanSolves || 0) !== 1) return 0;
+  if (typeof err.lastSolvedAt === 'number') {
+    return Math.max(0, (err.lastSolvedAt + LOCK_MS) - Date.now());
+  }
+  if (err.lastSolvedDate === localToday()) {
+    const now = new Date();
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+    return Math.max(0, nextMidnight - Date.now());
+  }
+  return 0;
+}
+
+function formatRemaining(ms) {
+  const totalMin = Math.ceil(ms / 60000);
+  if (totalMin <= 1) return '1m';
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h === 0) return `${m}m`;
+  return `${h}h ${String(m).padStart(2, '0')}m`;
 }
 
 function compressImage(file) {
@@ -53,8 +98,7 @@ function compressImage(file) {
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(img.width * scale);
         canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
         resolve(canvas.toDataURL('image/jpeg', 0.72));
       };
       img.src = reader.result;
@@ -79,33 +123,47 @@ export async function renderErrorsView(state, dom) {
   const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
   const topMap = Object.fromEntries(topics.map((t) => [t.id, t]));
 
-  const activeAll = errors.filter((e) => !e.archived);
-  const retiredAll = errors.filter((e) => e.archived);
-
-  // Find dominant error tag among active mistakes
-  const counts = {};
-  for (const e of activeAll) counts[e.tag] = (counts[e.tag] || 0) + 1;
-  const topLeak = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'None';
-
-  dom.elSub.textContent = `${activeAll.length} active · ${retiredAll.length} retired`;
-
-  const today = localToday();
-  let list = state.errorFilter === 'archived' ? retiredAll : activeAll;
-  if (state.errorSubjectFilter !== 'all') {
-    list = list.filter((e) => e.subjectId === state.errorSubjectFilter);
+  if (state.errorSubjectFilter !== 'all' && !subMap[state.errorSubjectFilter]) {
+    state.errorSubjectFilter = 'all';
   }
-  list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  const scoped = state.errorSubjectFilter === 'all'
+    ? errors
+    : errors.filter((e) => e.subjectId === state.errorSubjectFilter);
+
+  const activeList = scoped.filter((e) => !e.archived);
+  const recurringList = scoped.filter((e) => (e.relapseCount || 0) >= 1);
+  const retiredList = scoped.filter((e) => e.archived);
+
+  const counts = {};
+  for (const e of activeList) counts[e.tag] = (counts[e.tag] || 0) + 1;
+  const mainGap = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'None';
+
+  const scopeName = state.errorSubjectFilter === 'all'
+    ? 'All Subjects'
+    : (subMap[state.errorSubjectFilter]?.name || 'Subject');
+  dom.elSub.textContent = `${scopeName} · ${activeList.length} active · ${retiredList.length} retired`;
+
+  let list = activeList;
+  if (state.errorFilter === 'recurring') {
+    list = [...recurringList].sort((a, b) => (b.relapseCount || 0) - (a.relapseCount || 0) || (b.createdAt || 0) - (a.createdAt || 0));
+  } else if (state.errorFilter === 'archived') {
+    list = [...retiredList].sort((a, b) => (b.lastSolvedAt || b.createdAt || 0) - (a.lastSolvedAt || a.createdAt || 0));
+  } else {
+    list = [...activeList].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }
 
   let html = `
     <div class="stats-strip">
-      <div class="stat-box"><div class="stat-value">${activeAll.length}</div><div class="stat-label">Active</div></div>
-      <div class="stat-box"><div class="stat-value">${retiredAll.length}</div><div class="stat-label">Retired 2/2</div></div>
-      <div class="stat-box"><div class="stat-value">${esc(topLeak)}</div><div class="stat-label">Top Leak</div></div>
+      <div class="stat-box"><div class="stat-value">${activeList.length}</div><div class="stat-label">Active</div></div>
+      <div class="stat-box"><div class="stat-value">${retiredList.length}</div><div class="stat-label">Retired 2/2</div></div>
+      <div class="stat-box"><div class="stat-value">${esc(mainGap)}</div><div class="stat-label">Main Gap</div></div>
     </div>
 
-    <div class="pill-row">
-      <button class="filter-pill ${state.errorFilter === 'active' ? 'active' : ''}" data-err-filter="active">Active (${activeAll.length})</button>
-      <button class="filter-pill ${state.errorFilter === 'archived' ? 'active' : ''}" data-err-filter="archived">Retired 2/2 (${retiredAll.length})</button>
+    <div class="pill-row-3">
+      <button class="filter-pill ${state.errorFilter === 'active' ? 'active' : ''}" data-err-filter="active">Active (${activeList.length})</button>
+      <button class="filter-pill ${state.errorFilter === 'recurring' ? 'active' : ''}" data-err-filter="recurring">Recurring (${recurringList.length})</button>
+      <button class="filter-pill ${state.errorFilter === 'archived' ? 'active' : ''}" data-err-filter="archived">Retired (${retiredList.length})</button>
     </div>
   `;
 
@@ -121,13 +179,22 @@ export async function renderErrorsView(state, dom) {
   }
 
   if (list.length === 0) {
+    const emptyTitle = state.errorFilter === 'archived'
+      ? 'No Retired Errors Yet'
+      : state.errorFilter === 'recurring'
+        ? 'No Recurring Relapses'
+        : 'No Active Errors';
+    const emptyDesc = state.errorFilter === 'archived'
+      ? 'Mistakes retire here only after two clean cold solves separated by 24 hours.'
+      : state.errorFilter === 'recurring'
+        ? 'Errors you miss again during re-testing are tracked here, ranked by relapse count.'
+        : 'Log mistakes from Pillar 2–5 practice with the exact trap that fooled you.';
+
     html += `
       <div class="empty-state">
-        <h2>${state.errorFilter === 'archived' ? 'No Retired Errors Yet' : 'No Active Errors'}</h2>
-        <p>${state.errorFilter === 'archived'
-          ? 'Mistakes move here only after you solve them cold on two separate days.'
-          : 'Log mistakes from Pillar 2–5 practice with the exact trap that fooled you.'}</p>
-        ${state.errorFilter === 'active' ? '<button class="btn btn-primary" data-err-open-add="1">+ Log First Error</button>' : ''}
+        <h2>${emptyTitle}</h2>
+        <p>${emptyDesc}</p>
+        ${state.errorFilter === 'active' ? '<button class="btn btn-primary" data-err-open-add="1">+ Log Error</button>' : ''}
       </div>
     `;
   } else {
@@ -136,7 +203,9 @@ export async function renderErrorsView(state, dom) {
       const subName = subMap[err.subjectId]?.name || 'Subject';
       const topName = topMap[err.topicId]?.name || 'Topic';
       const solves = err.cleanSolves || 0;
-      const lockedToday = !err.archived && solves === 1 && err.lastSolvedDate === today;
+      const relapses = err.relapseCount || 0;
+      const remMs = getRemainingLockMs(err);
+      const isLocked = remMs > 0;
 
       html += `
         <div class="card">
@@ -145,6 +214,7 @@ export async function renderErrorsView(state, dom) {
               <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
                 <span class="badge ${tagClass(err.tag)}">${esc(err.tag)}</span>
                 <span class="badge ${err.archived ? 'badge-success' : 'badge-warn'}">${solves}/2 Clean</span>
+                ${relapses > 0 ? `<span class="badge badge-danger">${relapses} Relapse${relapses === 1 ? '' : 's'}</span>` : ''}
               </div>
               <p class="card-meta" style="margin:0;">${esc(subName)} · ${esc(topName)}</p>
             </div>
@@ -162,12 +232,18 @@ export async function renderErrorsView(state, dom) {
 
           <div class="err-actions">
             ${!err.archived ? `
-              <button class="btn ${lockedToday ? '' : 'btn-primary'}" data-err-solve="${esc(err.id)}">
-                ${lockedToday ? '🔒 Wait Until Tomorrow (1/2)' : `✓ Solved Cold (${solves}/2 → ${solves + 1}/2)`}
+              <button class="btn ${isLocked ? 'btn-locked' : 'btn-primary'}" data-err-solve="${esc(err.id)}">
+                ${isLocked ? `LOCKED · ${formatRemaining(remMs)} left (1/2)` : `Solved Cold (${solves}/2 -> ${solves + 1}/2)`}
               </button>
-              ${solves > 0 ? `<button class="btn btn-danger" data-err-reset="${esc(err.id)}">Missed Again (Reset 0/2)</button>` : ''}
+              <div class="${solves === 1 ? 'err-action-row' : ''}">
+                ${solves === 1 ? `<button class="btn" data-err-undo="${esc(err.id)}">Undo to 0/2</button>` : ''}
+                <button class="btn btn-danger" data-err-relapse="${esc(err.id)}">Missed Again</button>
+              </div>
             ` : `
-              <button class="btn" data-err-reset="${esc(err.id)}">Reopen to Active (0/2)</button>
+              <div class="err-action-row">
+                <button class="btn" data-err-undo="${esc(err.id)}">Undo to 1/2</button>
+                <button class="btn btn-danger" data-err-relapse="${esc(err.id)}">Relapsed (0/2)</button>
+              </div>
             `}
           </div>
         </div>
@@ -178,49 +254,100 @@ export async function renderErrorsView(state, dom) {
 
   dom.elMain.innerHTML = html;
 }
+function buildTopicOptions(subjectId, query = '', selectedTopicId = null) {
+  const chMap = Object.fromEntries(modalCache.chapters.map((c) => [c.id, c]));
+  const sub = modalCache.subjects.find((s) => s.id === subjectId);
+  const q = query.trim().toLowerCase();
 
-export async function showAddErrorModal(openModal, showToast, preselectedTopicId = null) {
+  const filtered = modalCache.topics
+    .filter((t) => t.subjectId === subjectId)
+    .filter((t) => {
+      if (!q) return true;
+      const chName = chMap[t.chapterId]?.name || '';
+      return t.name.toLowerCase().includes(q) || chName.toLowerCase().includes(q);
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  if (filtered.length === 0) {
+    const msg = q
+      ? `No topics matching "${query.trim()}"`
+      : `No topics in ${sub?.name || 'this subject'} — add one in Syllabus`;
+    return `<option value="" disabled selected>${esc(msg)}</option>`;
+  }
+
+  return filtered.map((t) => {
+    const chName = chMap[t.chapterId]?.name || 'Chapter';
+    const sel = t.id === selectedTopicId ? 'selected' : '';
+    return `<option value="${esc(t.id)}" ${sel}>${esc(chName)} — ${esc(t.name)}</option>`;
+  }).join('');
+}
+
+function syncModalForSubject(subjectId, query = '', selectedTopicId = null) {
+  const sub = modalCache.subjects.find((s) => s.id === subjectId);
+  const mode = sub?.mode || 'conceptual';
+  const tags = tagsForMode(mode);
+  const ph = placeholdersForMode(mode);
+
+  const tagSel = document.getElementById('err-tag');
+  const topSel = document.getElementById('err-topic');
+  const trapIn = document.getElementById('err-trap');
+  const qIn = document.getElementById('err-question');
+  const fixIn = document.getElementById('err-fix');
+
+  if (tagSel) {
+    tagSel.innerHTML = tags.map((tg) => `<option value="${esc(tg.value)}">${esc(tg.label)}</option>`).join('');
+  }
+  if (topSel) {
+    topSel.innerHTML = buildTopicOptions(subjectId, query, selectedTopicId);
+  }
+  if (trapIn) trapIn.placeholder = ph.trap;
+  if (qIn) qIn.placeholder = ph.question;
+  if (fixIn) fixIn.placeholder = ph.fix;
+}
+
+export async function showAddErrorModal(openModal, showToast, opts = {}) {
   const [subjects, chapters, topics] = await Promise.all([
     getAll('subjects'),
     getAll('chapters'),
     getAll('topics')
   ]);
 
-  if (topics.length === 0) {
-    showToast('Add a subject, chapter & topic in Syllabus first');
+  if (subjects.length === 0) {
+    showToast('Add a subject and topic in Syllabus first');
     return;
   }
 
-  const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
-  const chMap = Object.fromEntries(chapters.map((c) => [c.id, c]));
+  modalCache = { subjects, chapters, topics };
 
-  const sortedTopics = [...topics].sort((a, b) => {
-    const sa = subMap[a.subjectId]?.name || '';
-    const sb = subMap[b.subjectId]?.name || '';
-    return sa.localeCompare(sb) || a.name.localeCompare(b.name);
-  });
+  const preTopic = opts.topicId ? topics.find((t) => t.id === opts.topicId) : null;
+  let initialSubjectId = preTopic?.subjectId
+    || (opts.subjectId && subjects.some((s) => s.id === opts.subjectId) ? opts.subjectId : null)
+    || subjects[0].id;
 
-  const initialTopic = sortedTopics.find((t) => t.id === preselectedTopicId) || sortedTopics[0];
-  const initialMode = subMap[initialTopic.subjectId]?.mode || 'conceptual';
+  const initialSub = subjects.find((s) => s.id === initialSubjectId) || subjects[0];
+  const initialMode = initialSub.mode || 'conceptual';
   const initialTags = tagsForMode(initialMode);
+  const ph = placeholdersForMode(initialMode);
 
   openModal('Log Diagnostic Error', `
     <form id="form-add-error">
       <div class="field">
-        <label for="err-topic">Topic</label>
-        <select id="err-topic" class="select" required>
-          ${sortedTopics.map((t) => {
-            const sub = subMap[t.subjectId];
-            const ch = chMap[t.chapterId];
-            const label = `${sub?.name || 'Subject'} · ${ch?.name || 'Chapter'} — ${t.name}`;
-            const sel = t.id === initialTopic.id ? 'selected' : '';
-            return `<option value="${esc(t.id)}" data-mode="${esc(sub?.mode || 'conceptual')}" ${sel}>${esc(label)}</option>`;
-          }).join('')}
+        <label for="err-subject">Subject</label>
+        <select id="err-subject" class="select" required>
+          ${subjects.map((s) => `<option value="${esc(s.id)}" ${s.id === initialSubjectId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
         </select>
       </div>
 
       <div class="field">
-        <label for="err-tag">Broken Pillar / Failure Tag</label>
+        <label for="err-topic-search">Topic</label>
+        <input id="err-topic-search" class="input" type="search" placeholder="Search topics in ${esc(initialSub.name)}..." style="margin-bottom:8px;" />
+        <select id="err-topic" class="select" required>
+          ${buildTopicOptions(initialSubjectId, '', preTopic?.id || null)}
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="err-tag">Gap Tag</label>
         <select id="err-tag" class="select" required>
           ${initialTags.map((tg) => `<option value="${esc(tg.value)}">${esc(tg.label)}</option>`).join('')}
         </select>
@@ -228,17 +355,17 @@ export async function showAddErrorModal(openModal, showToast, preselectedTopicId
 
       <div class="field">
         <label for="err-trap">1-Line Trap / What Fooled You (Required)</label>
-        <input id="err-trap" class="input" type="text" placeholder="e.g., Applied conservation of energy despite non-conservative friction" required />
+        <input id="err-trap" class="input" type="text" placeholder="${esc(ph.trap)}" required />
       </div>
 
       <div class="field">
         <label for="err-question">Question / Source (Optional)</label>
-        <input id="err-question" class="input" type="text" placeholder="e.g., HC Verma Ch.5 Q24 or Debate on AI Regulation" />
+        <input id="err-question" class="input" type="text" placeholder="${esc(ph.question)}" />
       </div>
 
       <div class="field">
         <label for="err-fix">Breakthrough / Correct Rule (Optional)</label>
-        <textarea id="err-fix" class="textarea" rows="2" placeholder="What exact trigger or fix stops this mistake next time?"></textarea>
+        <textarea id="err-fix" class="textarea" rows="2" placeholder="${esc(ph.fix)}"></textarea>
       </div>
 
       <div class="field">
@@ -251,13 +378,24 @@ export async function showAddErrorModal(openModal, showToast, preselectedTopicId
   `);
 }
 
-export function syncErrorTagOptions(topicSelect) {
-  const tagSelect = document.getElementById('err-tag');
-  if (!tagSelect) return;
-  const opt = topicSelect.options[topicSelect.selectedIndex];
-  const mode = opt?.dataset.mode || 'conceptual';
-  const tags = tagsForMode(mode);
-  tagSelect.innerHTML = tags.map((tg) => `<option value="${esc(tg.value)}">${esc(tg.label)}</option>`).join('');
+export function handleErrorModalChange(e) {
+  if (e.target.id !== 'err-subject') return;
+  const subjectId = e.target.value;
+  const sub = modalCache.subjects.find((s) => s.id === subjectId);
+  const searchEl = document.getElementById('err-topic-search');
+  if (searchEl) {
+    searchEl.value = '';
+    searchEl.placeholder = `Search topics in ${sub?.name || 'subject'}...`;
+  }
+  syncModalForSubject(subjectId, '', null);
+}
+
+export function handleErrorModalInput(e) {
+  if (e.target.id !== 'err-topic-search') return;
+  const subSel = document.getElementById('err-subject');
+  const topSel = document.getElementById('err-topic');
+  if (!subSel || !topSel) return;
+  topSel.innerHTML = buildTopicOptions(subSel.value, e.target.value, null);
 }
 
 export async function handleErrorSubmit(form, closeModal, showToast, render) {
@@ -268,7 +406,11 @@ export async function handleErrorSubmit(form, closeModal, showToast, render) {
   const fix = form.querySelector('#err-fix').value.trim();
   const file = form.querySelector('#err-photo').files?.[0];
 
-  if (!topicId || !trap) return;
+  if (!topicId) {
+    showToast('Select a valid topic first (add one in Syllabus if empty)');
+    return;
+  }
+  if (!trap) return;
 
   const topic = await getOne('topics', topicId);
   if (!topic) return;
@@ -295,7 +437,9 @@ export async function handleErrorSubmit(form, closeModal, showToast, render) {
     fix,
     imageData,
     cleanSolves: 0,
-    lastSolvedDate: null,
+    lastSolvedAt: null,
+    prevSolvedAt: null,
+    relapseCount: 0,
     archived: false,
     fsrs: null,
     createdAt: Date.now()
@@ -315,7 +459,8 @@ export async function handleErrorClick(e, state, openModal, showToast, render) {
   }
 
   if (e.target.closest('[data-err-open-add]')) {
-    showAddErrorModal(openModal, showToast);
+    const subId = state.errorSubjectFilter !== 'all' ? state.errorSubjectFilter : null;
+    showAddErrorModal(openModal, showToast, { subjectId: subId });
     return true;
   }
 
@@ -323,33 +468,62 @@ export async function handleErrorClick(e, state, openModal, showToast, render) {
   if (solveBtn) {
     const err = await getOne('errors', solveBtn.dataset.errSolve);
     if (!err) return true;
-    const today = localToday();
-    if ((err.cleanSolves || 0) === 1 && err.lastSolvedDate === today) {
-      showToast('Anti-cheat lock: solve cold again tomorrow for 2/2.');
+    const remMs = getRemainingLockMs(err);
+    if (remMs > 0) {
+      showToast(`Locked: ${formatRemaining(remMs)} remaining before 2/2 check.`);
       return true;
     }
-    err.cleanSolves = (err.cleanSolves || 0) + 1;
-    err.lastSolvedDate = today;
-    if (err.cleanSolves >= 2) {
-      err.archived = true;
-      showToast('Error retired cleanly (2/2)!');
+    const solves = err.cleanSolves || 0;
+    if (solves === 0) {
+      err.cleanSolves = 1;
+      err.prevSolvedAt = null;
+      err.lastSolvedAt = Date.now();
+      showToast('1/2 logged. Re-test cold after 24h to retire.');
     } else {
-      showToast('1/2 logged. Re-test cold on another day to retire.');
+      err.prevSolvedAt = err.lastSolvedAt || null;
+      err.cleanSolves = 2;
+      err.lastSolvedAt = Date.now();
+      err.archived = true;
+      showToast('Error retired cleanly (2/2).');
     }
     await putOne('errors', err);
     render();
     return true;
   }
 
-  const resetBtn = e.target.closest('[data-err-reset]');
-  if (resetBtn) {
-    const err = await getOne('errors', resetBtn.dataset.errReset);
+  const undoBtn = e.target.closest('[data-err-undo]');
+  if (undoBtn) {
+    const err = await getOne('errors', undoBtn.dataset.errUndo);
+    if (!err) return true;
+    if (err.archived) {
+      err.archived = false;
+      err.cleanSolves = 1;
+      err.lastSolvedAt = err.prevSolvedAt || null;
+      err.prevSolvedAt = null;
+      showToast('Reverted to 1/2 (no relapse logged).');
+    } else if ((err.cleanSolves || 0) === 1) {
+      err.cleanSolves = 0;
+      err.lastSolvedAt = null;
+      err.lastSolvedDate = null;
+      showToast('Reverted to 0/2 (no relapse logged).');
+    }
+    await putOne('errors', err);
+    render();
+    return true;
+  }
+
+  const relapseBtn = e.target.closest('[data-err-relapse]');
+  if (relapseBtn) {
+    const err = await getOne('errors', relapseBtn.dataset.errRelapse);
     if (!err) return true;
     err.cleanSolves = 0;
+    err.lastSolvedAt = null;
     err.lastSolvedDate = null;
+    err.prevSolvedAt = null;
     err.archived = false;
+    err.relapseCount = (err.relapseCount || 0) + 1;
     await putOne('errors', err);
-    showToast('Reset to 0/2 active');
+    showToast(`Relapse logged (${err.relapseCount} total). Reset to 0/2.`);
     render();
     return true;
   }
@@ -374,5 +548,4 @@ export async function handleErrorClick(e, state, openModal, showToast, render) {
   }
 
   return false;
-}
-  
+      }
