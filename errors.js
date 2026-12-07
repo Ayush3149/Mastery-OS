@@ -633,6 +633,10 @@ export async function handleErrorClick(e, state, openModal, showToast, render) {
   if (undoBtn) {
     const err = await getOne('errors', undoBtn.dataset.errUndo);
     if (!err) return true;
+        const undoMsg = err.archived
+      ? 'Revert this retired error back to 1/2?'
+      : 'Undo 1/2 back to 0/2? This resets your 24-hour timer.';
+    if (!confirm(undoMsg)) return true;
     if (err.archived) {
       err.archived = false;
       err.cleanSolves = 1;
