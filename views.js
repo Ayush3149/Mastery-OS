@@ -1,5 +1,6 @@
 import { getAll, getOne, getByIndex, getStorageInfo } from './db.js';
 import { MODE_META, getTopicEvaluation } from './pillars.js';
+import { renderErrorsView } from './errors.js';
 
 export function esc(str = '') {
   return String(str)
@@ -21,9 +22,7 @@ export async function renderView(state, dom) {
     if (state.subjectId) return renderSubjectView(state, dom);
     return renderSubjectsDashboard(dom);
   }
-  if (state.tab === 'errors') {
-    return renderPlaceholder(dom, 'Diagnostic Error Log', 'Coming in Pass 2', 'Log mistakes with P1/P2/P3 or Expression rubric tags and retire them only after 2/2 clean spaced solves.');
-  }
+  if (state.tab === 'errors') return renderErrorsView(state, dom);
   if (state.tab === 'review') {
     return renderPlaceholder(dom, 'FSRS Blind Interleaved Review', 'Coming in Pass 3', 'Automatically queues due topics and active Error Log traps across chapters with chapter headers hidden.');
   }
@@ -241,16 +240,18 @@ async function renderChapterView(state, dom) {
 }
 
 async function renderTopicView(state, dom) {
-  const [subject, chapter, topic] = await Promise.all([
+  const [subject, chapter, topic, topicErrors] = await Promise.all([
     getOne('subjects', state.subjectId),
     getOne('chapters', state.chapterId),
-    getOne('topics', state.topicId)
+    getOne('topics', state.topicId),
+    getByIndex('errors', 'by_topic', state.topicId)
   ]);
   if (!subject || !chapter || !topic) {
     state.topicId = null;
     return renderChapterView(state, dom);
   }
 
+  const activeErrCount = topicErrors.filter((e) => !e.archived).length;
   const ev = getTopicEvaluation(topic, subject.mode);
   if (state.openPillars[topic.id] === undefined) {
     const firstOpen = ev.stages.find((s) => !s.complete && (s.key !== 'p5' || ev.p5Unlocked));
@@ -269,9 +270,13 @@ async function renderTopicView(state, dom) {
           <span class="badge badge-${esc(subject.mode)}">${esc(MODE_META[subject.mode]?.label || 'Conceptual')} Mode</span>
           <p class="card-meta" style="margin-top:8px;">
             ${ev.mastered ? 'All 5 mastery pillars cleared.' : ev.p5Unlocked ? 'Pillar 5 Crucible unlocked.' : 'Clear Pillars 1, 2 & 3 to unlock Pillar 5.'}
+            ${activeErrCount > 0 ? ` · ${activeErrCount} active error${activeErrCount === 1 ? '' : 's'}` : ''}
           </p>
         </div>
-        <button class="btn-ghost-sm danger" data-delete-topic="${esc(topic.id)}">Delete</button>
+        <div class="topic-actions">
+          <button class="btn-ghost-sm" data-log-topic-error="${esc(topic.id)}">+ Error</button>
+          <button class="btn-ghost-sm danger" data-delete-topic="${esc(topic.id)}">Delete</button>
+        </div>
       </div>
       <div class="progress-track">
         <div class="progress-fill ${ev.pct === 100 ? 'complete' : ''}" style="width:${ev.pct}%"></div>
@@ -359,7 +364,7 @@ async function renderSettingsView(dom) {
     </div>
     <div class="card" style="margin-bottom:14px;">
       <h3 class="card-title">JSON Backup & Restore</h3>
-      <p class="card-meta" style="margin:6px 0 14px;">Export your entire syllabus, pillar checks, notes, and future error logs anytime as a single JSON file.</p>
+      <p class="card-meta" style="margin:6px 0 14px;">Export your entire syllabus, pillar checks, error logs, and notes anytime as a single JSON file.</p>
       <div class="stack-btns">
         <button class="btn btn-primary" data-click="export-json">Export JSON Backup</button>
         <button class="btn" data-click="trigger-import-json">Import JSON Backup</button>
@@ -369,12 +374,14 @@ async function renderSettingsView(dom) {
     <div class="card">
       <h3 class="card-title">Build Progress</h3>
       <p class="card-meta" style="margin-top:6px;">
-        ✓ Pass 1: Syllabus Tree, Subject Modes, Pillar Gates, Offline DB & JSON Backup<br/>
-        ○ Pass 2: Session Runner, Dual-Layer Notes & 2/2 Error Log<br/>
+        ✓ Pass 1: Syllabus Tree, Subject Modes, Pillar Gates & JSON Backup<br/>
+        ✓ Pass 2A: Diagnostic Error Log (2/2 Anti-Cheat & Offline Photos)<br/>
+        ○ Pass 2B: Pillar Session Runner (Struggle Floor & Word Guardrail)<br/>
+        ○ Pass 2C: Dual-Layer Note Vault<br/>
         ○ Pass 3: Offline FSRS & Blind Interleaved Builder<br/>
         ○ Pass 4: Standalone Phone PWA Install<br/>
         ○ Pass 5: Gemini BYOK AI Critic & Question Engine
       </p>
     </div>
   `;
-    }
+            }
