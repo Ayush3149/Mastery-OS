@@ -9,7 +9,13 @@ import {
   importDatabase,
   uid
 } from './db.js';
-import { MODE_META, getTopicEvaluation, loadStarterSyllabus } from './pillars.js';
+import {
+  MODE_META,
+  PILLAR_TEMPLATES,
+  getPillar4LockInfo,
+  getTopicEvaluation,
+  loadStarterSyllabus
+} from './pillars.js';
 import { esc, renderView } from './views.js';
 import {
   showAddErrorModal,
@@ -183,7 +189,6 @@ elModalBody.addEventListener('change', (e) => {
 elModalBody.addEventListener('input', (e) => {
   handleErrorModalInput(e);
 });
-
 elModalBody.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (e.target.id === 'form-add-subject') {
@@ -217,6 +222,7 @@ elModalBody.addEventListener('submit', async (e) => {
       chapterId: state.chapterId,
       name,
       checks: {},
+      coreClearedAt: null,
       notes: { skeleton: '', boundaries: '', triggers: '' },
       fsrs: null,
       createdAt: Date.now()
@@ -231,6 +237,20 @@ elModalBody.addEventListener('submit', async (e) => {
 
 dom.elMain.addEventListener('click', async (e) => {
   if (await handleErrorClick(e, state, openModal, showToast, render)) return;
+
+  const lockedEl = e.target.closest('[data-locked-msg]');
+  if (lockedEl) {
+    showToast(lockedEl.dataset.lockedMsg);
+    return;
+  }
+
+  const jumpErr = e.target.closest('[data-jump-errors]');
+  if (jumpErr) {
+    state.errorSubjectFilter = jumpErr.dataset.jumpErrors;
+    state.errorFilter = 'active';
+    state.tab = 'errors';
+    return render();
+  }
 
   const logTopicErr = e.target.closest('[data-log-topic-error]');
   if (logTopicErr) {
@@ -347,19 +367,50 @@ dom.elMain.addEventListener('change', async (e) => {
   }
 
   if (e.target.matches('[data-check-task]') && state.topicId) {
+    if (!e.target.checked && e.target.dataset.confirmUncheck === '1') {
+      if (!confirm('Uncheck this completed Pillar 4 milestone? (Your P1-P3 timer stays intact.)')) {
+        e.target.checked = true;
+        return;
+      }
+    }
+
     const taskId = e.target.dataset.checkTask;
-    const topic = await getOne('topics', state.topicId);
-    const subject = await getOne('subjects', state.subjectId);
+    const pillarKey = e.target.dataset.pillarKey;
+    const [topic, subject, topicErrors] = await Promise.all([
+      getOne('topics', state.topicId),
+      getOne('subjects', state.subjectId),
+      getByIndex('errors', 'by_topic', state.topicId)
+    ]);
     if (!topic || !subject) return;
 
-    const before = getTopicEvaluation(topic, subject.mode);
+    const activeErrCount = topicErrors.filter((x) => !x.archived).length;
+    const before = getTopicEvaluation(topic, subject.mode, activeErrCount);
+
+    if (e.target.checked && pillarKey === 'p4') {
+      const tpl = PILLAR_TEMPLATES[subject.mode] || PILLAR_TEMPLATES.conceptual;
+      const p4 = tpl.find((p) => p.key === 'p4');
+      const taskObj = p4?.tasks.find((t) => t.id === taskId);
+      if (taskObj) {
+        const lock = getPillar4LockInfo(topic, taskObj, before.clearedCore);
+        if (lock.locked) {
+          e.target.checked = false;
+          showToast(lock.reason);
+          return;
+        }
+      }
+    }
+
     topic.checks = topic.checks || {};
     topic.checks[taskId] = e.target.checked;
+
+    const after = getTopicEvaluation(topic, subject.mode, activeErrCount);
+    if (after.clearedCore && !topic.coreClearedAt) {
+      topic.coreClearedAt = Date.now();
+    }
     await putOne('topics', topic);
 
-    const after = getTopicEvaluation(topic, subject.mode);
     if (!before.p5Unlocked && after.p5Unlocked) {
-      showToast('P1–P3 cleared. Pillar 5 unlocked.');
+      showToast('P1-P3 cleared. Pillar 5 unlocked and Pillar 4 timers started.');
     } else if (!before.mastered && after.mastered) {
       showToast('Topic mastered.');
     }
@@ -398,4 +449,4 @@ async function boot() {
 }
 
 boot();
-                      
+    
