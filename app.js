@@ -11,13 +11,21 @@ import {
 } from './db.js';
 import { MODE_META, getTopicEvaluation, loadStarterSyllabus } from './pillars.js';
 import { esc, renderView } from './views.js';
+import {
+  showAddErrorModal,
+  syncErrorTagOptions,
+  handleErrorSubmit,
+  handleErrorClick
+} from './errors.js';
 
 const state = {
   tab: 'syllabus',
   subjectId: null,
   chapterId: null,
   topicId: null,
-  openPillars: {}
+  openPillars: {},
+  errorFilter: 'active',
+  errorSubjectFilter: 'all'
 };
 
 const dom = {
@@ -47,7 +55,7 @@ function openModal(title, html) {
   elModalTitle.textContent = title;
   elModalBody.innerHTML = html;
   elModalOverlay.classList.remove('hidden');
-  const firstInput = elModalBody.querySelector('input, select');
+  const firstInput = elModalBody.querySelector('input:not([type="file"]), select');
   if (firstInput) setTimeout(() => firstInput.focus(), 40);
 }
 
@@ -139,6 +147,7 @@ dom.elAction.addEventListener('click', () => {
   if (act === 'add-subject') showAddSubjectModal();
   if (act === 'add-chapter') showAddChapterModal();
   if (act === 'add-topic') showAddTopicModal();
+  if (act === 'add-error') showAddErrorModal(openModal, showToast);
 });
 
 dom.elNav.addEventListener('click', (e) => {
@@ -163,6 +172,9 @@ elModalBody.addEventListener('change', (e) => {
   if (e.target.id === 'sub-mode') {
     const hint = document.getElementById('mode-hint');
     if (hint) hint.textContent = MODE_META[e.target.value]?.hint || '';
+  }
+  if (e.target.id === 'err-topic') {
+    syncErrorTagOptions(e.target);
   }
 });
 
@@ -206,10 +218,19 @@ elModalBody.addEventListener('submit', async (e) => {
     closeModal();
     showToast(`Added ${name}`);
     render();
+  } else if (e.target.id === 'form-add-error') {
+    await handleErrorSubmit(e.target, closeModal, showToast, render);
   }
 });
 
 dom.elMain.addEventListener('click', async (e) => {
+  if (await handleErrorClick(e, state, openModal, showToast, render)) return;
+
+  const logTopicErr = e.target.closest('[data-log-topic-error]');
+  if (logTopicErr) {
+    return showAddErrorModal(openModal, showToast, logTopicErr.dataset.logTopicError);
+  }
+
   const openSub = e.target.closest('[data-open-subject]');
   if (openSub) {
     state.subjectId = openSub.dataset.openSubject;
@@ -314,6 +335,11 @@ dom.elMain.addEventListener('click', async (e) => {
 });
 
 dom.elMain.addEventListener('change', async (e) => {
+  if (e.target.id === 'err-subject-filter') {
+    state.errorSubjectFilter = e.target.value;
+    return render();
+  }
+
   if (e.target.matches('[data-check-task]') && state.topicId) {
     const taskId = e.target.dataset.checkTask;
     const topic = await getOne('topics', state.topicId);
@@ -366,4 +392,4 @@ async function boot() {
 }
 
 boot();
-  
+    
