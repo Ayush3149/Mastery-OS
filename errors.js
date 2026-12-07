@@ -33,7 +33,7 @@ const PLACEHOLDERS = {
   }
 };
 
-let modalCache = { subjects: [], chapters: [], topics: [] };
+let modalCache = { subjects: [], chapters: [], topics: [], selectedTopicId: '' };
 
 function esc(str = '') {
   return String(str)
@@ -253,43 +253,101 @@ export async function renderErrorsView(state, dom) {
   }
 
   dom.elMain.innerHTML = html;
+    }
+function buildChapterOptions(subjectId, selectedChapterId = 'all') {
+  const chs = modalCache.chapters
+    .filter((c) => c.subjectId === subjectId)
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  if (chs.length === 0) {
+    return '<option value="all" selected>No chapters yet</option>';
+  }
+
+  return [
+    `<option value="all" ${selectedChapterId === 'all' ? 'selected' : ''}>All Chapters (${chs.length})</option>`,
+    ...chs.map((c) => `<option value="${esc(c.id)}" ${c.id === selectedChapterId ? 'selected' : ''}>${esc(c.name)}</option>`)
+  ].join('');
 }
-function buildTopicOptions(subjectId, query = '', selectedTopicId = null) {
+
+function getScopedTopics(subjectId, chapterId, query = '') {
   const chMap = Object.fromEntries(modalCache.chapters.map((c) => [c.id, c]));
-  const sub = modalCache.subjects.find((s) => s.id === subjectId);
   const q = query.trim().toLowerCase();
 
-  const filtered = modalCache.topics
+  return modalCache.topics
     .filter((t) => t.subjectId === subjectId)
+    .filter((t) => chapterId === 'all' || t.chapterId === chapterId)
     .filter((t) => {
       if (!q) return true;
       const chName = chMap[t.chapterId]?.name || '';
       return t.name.toLowerCase().includes(q) || chName.toLowerCase().includes(q);
     })
     .sort((a, b) => a.name.localeCompare(b.name));
+}
 
-  if (filtered.length === 0) {
-    const msg = q
-      ? `No topics matching "${query.trim()}"`
-      : `No topics in ${sub?.name || 'this subject'} — add one in Syllabus`;
-    return `<option value="" disabled selected>${esc(msg)}</option>`;
+function renderTopicPickerUI(subjectId, chapterId, query = '') {
+  const listEl = document.getElementById('err-topic-list');
+  const countEl = document.getElementById('err-topic-count');
+  const hiddenEl = document.getElementById('err-topic');
+  const triggerTextEl = document.getElementById('err-topic-trigger-text');
+  if (!listEl || !hiddenEl || !triggerTextEl) return;
+
+  const chMap = Object.fromEntries(modalCache.chapters.map((c) => [c.id, c]));
+  const allInScope = getScopedTopics(subjectId, chapterId, '');
+  const filtered = query ? getScopedTopics(subjectId, chapterId, query) : allInScope;
+
+  if (countEl) {
+    countEl.textContent = `${filtered.length} topic${filtered.length === 1 ? '' : 's'}`;
   }
 
-  return filtered.map((t) => {
-    const chName = chMap[t.chapterId]?.name || 'Chapter';
-    const sel = t.id === selectedTopicId ? 'selected' : '';
-    return `<option value="${esc(t.id)}" ${sel}>${esc(chName)} — ${esc(t.name)}</option>`;
+  const chosen = modalCache.topics.find((t) => t.id === modalCache.selectedTopicId);
+  hiddenEl.value = chosen ? chosen.id : '';
+
+  if (chosen) {
+    triggerTextEl.textContent = chosen.name;
+    triggerTextEl.classList.remove('picker-placeholder');
+  } else {
+    triggerTextEl.textContent = allInScope.length === 0
+      ? 'No topics in this selection'
+      : 'Select a topic';
+    triggerTextEl.classList.add('picker-placeholder');
+  }
+
+  if (filtered.length === 0) {
+    const msg = query.trim()
+      ? `No topics matching "${query.trim()}"`
+      : 'No topics here yet — add one in Syllabus.';
+    listEl.innerHTML = `<div class="picker-empty">${esc(msg)}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map((t) => {
+    const isSel = t.id === modalCache.selectedTopicId;
+    const chName = chMap[t.chapterId]?.name || '';
+    return `
+      <button type="button" class="picker-item ${isSel ? 'selected' : ''}" data-pick-topic="${esc(t.id)}">
+        <span class="picker-item-name">${esc(t.name)}</span>
+        ${chapterId === 'all' && chName ? `<span class="picker-item-sub">${esc(chName)}</span>` : ''}
+      </button>
+    `;
   }).join('');
 }
 
-function syncModalForSubject(subjectId, query = '', selectedTopicId = null) {
+function resetPickerSearchUI() {
+  const wrap = document.getElementById('err-topic-search-wrap');
+  const input = document.getElementById('err-topic-search');
+  const toggleBtn = document.getElementById('err-topic-search-toggle');
+  if (wrap) wrap.classList.add('hidden');
+  if (input) input.value = '';
+  if (toggleBtn) toggleBtn.textContent = 'Search';
+}
+
+function syncModalForScope(subjectId, chapterId, preferredTopicId = null) {
   const sub = modalCache.subjects.find((s) => s.id === subjectId);
   const mode = sub?.mode || 'conceptual';
   const tags = tagsForMode(mode);
   const ph = placeholdersForMode(mode);
 
   const tagSel = document.getElementById('err-tag');
-  const topSel = document.getElementById('err-topic');
   const trapIn = document.getElementById('err-trap');
   const qIn = document.getElementById('err-question');
   const fixIn = document.getElementById('err-fix');
@@ -297,12 +355,21 @@ function syncModalForSubject(subjectId, query = '', selectedTopicId = null) {
   if (tagSel) {
     tagSel.innerHTML = tags.map((tg) => `<option value="${esc(tg.value)}">${esc(tg.label)}</option>`).join('');
   }
-  if (topSel) {
-    topSel.innerHTML = buildTopicOptions(subjectId, query, selectedTopicId);
-  }
   if (trapIn) trapIn.placeholder = ph.trap;
   if (qIn) qIn.placeholder = ph.question;
   if (fixIn) fixIn.placeholder = ph.fix;
+
+  const scoped = getScopedTopics(subjectId, chapterId, '');
+  if (preferredTopicId && scoped.some((t) => t.id === preferredTopicId)) {
+    modalCache.selectedTopicId = preferredTopicId;
+  } else if (scoped.length === 1) {
+    modalCache.selectedTopicId = scoped[0].id;
+  } else {
+    modalCache.selectedTopicId = '';
+  }
+
+  resetPickerSearchUI();
+  renderTopicPickerUI(subjectId, chapterId, '');
 }
 
 export async function showAddErrorModal(openModal, showToast, opts = {}) {
@@ -317,12 +384,13 @@ export async function showAddErrorModal(openModal, showToast, opts = {}) {
     return;
   }
 
-  modalCache = { subjects, chapters, topics };
+  modalCache = { subjects, chapters, topics, selectedTopicId: '' };
 
   const preTopic = opts.topicId ? topics.find((t) => t.id === opts.topicId) : null;
-  let initialSubjectId = preTopic?.subjectId
+  const initialSubjectId = preTopic?.subjectId
     || (opts.subjectId && subjects.some((s) => s.id === opts.subjectId) ? opts.subjectId : null)
     || subjects[0].id;
+  const initialChapterId = preTopic?.chapterId || 'all';
 
   const initialSub = subjects.find((s) => s.id === initialSubjectId) || subjects[0];
   const initialMode = initialSub.mode || 'conceptual';
@@ -339,11 +407,29 @@ export async function showAddErrorModal(openModal, showToast, opts = {}) {
       </div>
 
       <div class="field">
-        <label for="err-topic-search">Topic</label>
-        <input id="err-topic-search" class="input" type="search" placeholder="Search topics in ${esc(initialSub.name)}..." style="margin-bottom:8px;" />
-        <select id="err-topic" class="select" required>
-          ${buildTopicOptions(initialSubjectId, '', preTopic?.id || null)}
+        <label for="err-chapter">Chapter</label>
+        <select id="err-chapter" class="select">
+          ${buildChapterOptions(initialSubjectId, initialChapterId)}
         </select>
+      </div>
+
+      <div class="field">
+        <label>Topic</label>
+        <input type="hidden" id="err-topic" value="" />
+        <button type="button" id="err-topic-trigger" class="picker-trigger">
+          <span id="err-topic-trigger-text" class="picker-placeholder">Select a topic</span>
+          <span class="picker-caret">Choose</span>
+        </button>
+        <div id="err-topic-panel" class="picker-panel hidden">
+          <div class="picker-head">
+            <span id="err-topic-count" class="picker-count">0 topics</span>
+            <button type="button" id="err-topic-search-toggle" class="btn-ghost-sm">Search</button>
+          </div>
+          <div id="err-topic-search-wrap" class="picker-search-wrap hidden">
+            <input id="err-topic-search" class="input" type="search" placeholder="Search topics..." />
+          </div>
+          <div id="err-topic-list" class="picker-list"></div>
+        </div>
       </div>
 
       <div class="field">
@@ -376,26 +462,78 @@ export async function showAddErrorModal(openModal, showToast, opts = {}) {
       <button type="submit" class="btn btn-primary">Save to Error Log (0/2)</button>
     </form>
   `);
+
+  syncModalForScope(initialSubjectId, initialChapterId, preTopic?.id || null);
+
+  const form = document.getElementById('form-add-error');
+  if (form) {
+    form.addEventListener('click', (e) => {
+      const panel = document.getElementById('err-topic-panel');
+      const subSel = document.getElementById('err-subject');
+      const chSel = document.getElementById('err-chapter');
+      if (!panel || !subSel || !chSel) return;
+
+      if (e.target.closest('#err-topic-trigger')) {
+        const opening = panel.classList.contains('hidden');
+        panel.classList.toggle('hidden');
+        if (opening) {
+          const q = document.getElementById('err-topic-search')?.value || '';
+          renderTopicPickerUI(subSel.value, chSel.value, q);
+        }
+        return;
+      }
+
+      if (e.target.closest('#err-topic-search-toggle')) {
+        const wrap = document.getElementById('err-topic-search-wrap');
+        const input = document.getElementById('err-topic-search');
+        const btn = document.getElementById('err-topic-search-toggle');
+        if (!wrap || !input || !btn) return;
+        const showing = wrap.classList.contains('hidden');
+        wrap.classList.toggle('hidden');
+        if (showing) {
+          btn.textContent = 'Hide';
+          input.focus();
+        } else {
+          btn.textContent = 'Search';
+          input.value = '';
+          renderTopicPickerUI(subSel.value, chSel.value, '');
+        }
+        return;
+      }
+
+      const pickBtn = e.target.closest('[data-pick-topic]');
+      if (pickBtn) {
+        modalCache.selectedTopicId = pickBtn.dataset.pickTopic;
+        resetPickerSearchUI();
+        panel.classList.add('hidden');
+        renderTopicPickerUI(subSel.value, chSel.value, '');
+      }
+    });
+  }
 }
 
 export function handleErrorModalChange(e) {
-  if (e.target.id !== 'err-subject') return;
-  const subjectId = e.target.value;
-  const sub = modalCache.subjects.find((s) => s.id === subjectId);
-  const searchEl = document.getElementById('err-topic-search');
-  if (searchEl) {
-    searchEl.value = '';
-    searchEl.placeholder = `Search topics in ${sub?.name || 'subject'}...`;
+  const subSel = document.getElementById('err-subject');
+  const chSel = document.getElementById('err-chapter');
+  const panel = document.getElementById('err-topic-panel');
+  if (!subSel || !chSel) return;
+
+  if (e.target.id === 'err-subject') {
+    chSel.innerHTML = buildChapterOptions(subSel.value, 'all');
+    if (panel) panel.classList.add('hidden');
+    syncModalForScope(subSel.value, 'all', null);
+  } else if (e.target.id === 'err-chapter') {
+    if (panel) panel.classList.add('hidden');
+    syncModalForScope(subSel.value, chSel.value, modalCache.selectedTopicId);
   }
-  syncModalForSubject(subjectId, '', null);
 }
 
 export function handleErrorModalInput(e) {
   if (e.target.id !== 'err-topic-search') return;
   const subSel = document.getElementById('err-subject');
-  const topSel = document.getElementById('err-topic');
-  if (!subSel || !topSel) return;
-  topSel.innerHTML = buildTopicOptions(subSel.value, e.target.value, null);
+  const chSel = document.getElementById('err-chapter');
+  if (!subSel || !chSel) return;
+  renderTopicPickerUI(subSel.value, chSel.value, e.target.value);
 }
 
 export async function handleErrorSubmit(form, closeModal, showToast, render) {
@@ -407,7 +545,7 @@ export async function handleErrorSubmit(form, closeModal, showToast, render) {
   const file = form.querySelector('#err-photo').files?.[0];
 
   if (!topicId) {
-    showToast('Select a valid topic first (add one in Syllabus if empty)');
+    showToast('Tap Topic and choose a topic first');
     return;
   }
   if (!trap) return;
@@ -548,4 +686,5 @@ export async function handleErrorClick(e, state, openModal, showToast, render) {
   }
 
   return false;
-      }
+    }
+    
