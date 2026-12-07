@@ -13,7 +13,8 @@ import { MODE_META, getTopicEvaluation, loadStarterSyllabus } from './pillars.js
 import { esc, renderView } from './views.js';
 import {
   showAddErrorModal,
-  syncErrorTagOptions,
+  handleErrorModalChange,
+  handleErrorModalInput,
   handleErrorSubmit,
   handleErrorClick
 } from './errors.js';
@@ -55,7 +56,7 @@ function openModal(title, html) {
   elModalTitle.textContent = title;
   elModalBody.innerHTML = html;
   elModalOverlay.classList.remove('hidden');
-  const firstInput = elModalBody.querySelector('input:not([type="file"]), select');
+  const firstInput = elModalBody.querySelector('input:not([type="file"]):not([type="search"]), select');
   if (firstInput) setTimeout(() => firstInput.focus(), 40);
 }
 
@@ -147,7 +148,10 @@ dom.elAction.addEventListener('click', () => {
   if (act === 'add-subject') showAddSubjectModal();
   if (act === 'add-chapter') showAddChapterModal();
   if (act === 'add-topic') showAddTopicModal();
-  if (act === 'add-error') showAddErrorModal(openModal, showToast);
+  if (act === 'add-error') {
+    const subId = state.errorSubjectFilter !== 'all' ? state.errorSubjectFilter : null;
+    showAddErrorModal(openModal, showToast, { subjectId: subId });
+  }
 });
 
 dom.elNav.addEventListener('click', (e) => {
@@ -173,9 +177,11 @@ elModalBody.addEventListener('change', (e) => {
     const hint = document.getElementById('mode-hint');
     if (hint) hint.textContent = MODE_META[e.target.value]?.hint || '';
   }
-  if (e.target.id === 'err-topic') {
-    syncErrorTagOptions(e.target);
-  }
+  handleErrorModalChange(e);
+});
+
+elModalBody.addEventListener('input', (e) => {
+  handleErrorModalInput(e);
 });
 
 elModalBody.addEventListener('submit', async (e) => {
@@ -228,7 +234,7 @@ dom.elMain.addEventListener('click', async (e) => {
 
   const logTopicErr = e.target.closest('[data-log-topic-error]');
   if (logTopicErr) {
-    return showAddErrorModal(openModal, showToast, logTopicErr.dataset.logTopicError);
+    return showAddErrorModal(openModal, showToast, { topicId: logTopicErr.dataset.logTopicError });
   }
 
   const openSub = e.target.closest('[data-open-subject]');
@@ -353,9 +359,9 @@ dom.elMain.addEventListener('change', async (e) => {
 
     const after = getTopicEvaluation(topic, subject.mode);
     if (!before.p5Unlocked && after.p5Unlocked) {
-      showToast('P1–P3 cleared! Pillar 5 Crucible unlocked.');
+      showToast('P1–P3 cleared. Pillar 5 unlocked.');
     } else if (!before.mastered && after.mastered) {
-      showToast('Topic Mastered!');
+      showToast('Topic mastered.');
     }
     return render();
   }
@@ -392,4 +398,4 @@ async function boot() {
 }
 
 boot();
-    
+                      
