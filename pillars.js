@@ -9,11 +9,15 @@ export const MODE_META = {
   },
   memory: {
     label: 'Memory',
-    hint: 'Best for Inorganic Chem, Bio, Russian. Causal skeletons, exception tables, and reversed scenarios.'
+    hint: 'Best for Inorganic Chem, Bio, Russian grammar. Causal skeletons, exception tables, and reversed scenarios.'
   },
   expression: {
     label: 'Expression',
     hint: 'Best for English, Rhetoric, Debates. Model deconstruction, word-limit drills, dual-side arguments, and speech audits.'
+  },
+  custom: {
+    label: 'Custom',
+    hint: 'Self-defined flat checklist per topic. Best for beginner language scripts, coding drills, or non-standard personal tracks.'
   }
 };
 
@@ -192,8 +196,35 @@ export function getPillar4LockInfo(topic, task, coreCleared) {
 }
 
 export function getTopicEvaluation(topic, mode, activeErrorCount = 0) {
-  const template = PILLAR_TEMPLATES[mode] || PILLAR_TEMPLATES.conceptual;
   const checks = topic.checks || {};
+
+  if (mode === 'custom') {
+    const tasks = Array.isArray(topic.customTasks) ? topic.customTasks : [];
+    const done = tasks.filter((t) => !!checks[t.id]).length;
+    const baseTotal = tasks.length;
+    const total = baseTotal + (activeErrorCount > 0 ? 1 : 0);
+    const allTasksDone = baseTotal > 0 && done === baseTotal;
+    return {
+      isCustom: true,
+      stages: [{
+        key: 'custom',
+        code: 'LIST',
+        title: 'Custom Milestones',
+        sub: 'Self-defined track',
+        tasks,
+        done,
+        total,
+        activeErrorCount,
+        complete: allTasksDone && activeErrorCount === 0
+      }],
+      p5Unlocked: false,
+      clearedCore: allTasksDone,
+      mastered: allTasksDone && activeErrorCount === 0,
+      pct: total ? Math.round((done / total) * 100) : 0
+    };
+  }
+
+  const template = PILLAR_TEMPLATES[mode] || PILLAR_TEMPLATES.conceptual;
 
   const stages = template.map((p) => {
     const baseDone = p.tasks.filter((t) => !!checks[t.id]).length;
@@ -221,6 +252,7 @@ export function getTopicEvaluation(topic, mode, activeErrorCount = 0) {
   const doneTasks = stages.reduce((acc, s) => acc + s.done, 0);
 
   return {
+    isCustom: false,
     stages,
     p5Unlocked,
     clearedCore: p5Unlocked,
@@ -240,7 +272,7 @@ export async function loadStarterSyllabus() {
 
   for (const s of starter) {
     const subId = uid('sub');
-    await putOne('subjects', { id: subId, name: s.name, mode: s.mode, createdAt: Date.now() });
+    await putOne('subjects', { id: subId, name: s.name, mode: s.mode, category: 'academics', createdAt: Date.now() });
     for (const c of s.chapters) {
       const chId = uid('ch');
       await putOne('chapters', { id: chId, subjectId: subId, name: c.name, compressionDone: false, triggerSheet: '', createdAt: Date.now() });
@@ -251,6 +283,7 @@ export async function loadStarterSyllabus() {
           chapterId: chId,
           name: tName,
           checks: {},
+          customTasks: [],
           coreClearedAt: null,
           notes: { skeleton: '', boundaries: '', triggers: '' },
           fsrs: null,
@@ -259,4 +292,4 @@ export async function loadStarterSyllabus() {
       }
     }
   }
-                               }
+        }
