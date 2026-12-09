@@ -16,7 +16,7 @@ import {
   getTopicEvaluation,
   loadStarterSyllabus
 } from './pillars.js';
-import { esc, renderView } from './views.js';
+import { esc, subjectCategory, renderStatDrilldown, renderView } from './views.js';
 import {
   showAddErrorModal,
   handleErrorModalChange,
@@ -27,10 +27,12 @@ import {
 
 const state = {
   tab: 'syllabus',
+  syllabusCategory: 'academics',
   subjectId: null,
   chapterId: null,
   topicId: null,
   openPillars: {},
+  statModal: null,
   errorFilter: 'active',
   errorSubjectFilter: 'all'
 };
@@ -67,6 +69,7 @@ function openModal(title, html) {
 }
 
 function closeModal() {
+  state.statModal = null;
   elModalOverlay.classList.add('hidden');
   elModalBody.innerHTML = '';
 }
@@ -76,6 +79,9 @@ function render() {
 }
 
 function showAddSubjectModal() {
+  const defaultCat = state.syllabusCategory === 'personal' ? 'personal' : 'academics';
+  const defaultMode = defaultCat === 'personal' ? 'custom' : 'conceptual';
+
   openModal('Add Subject', `
     <form id="form-add-subject">
       <div class="field">
@@ -83,13 +89,21 @@ function showAddSubjectModal() {
         <input id="sub-name" class="input" type="text" placeholder="e.g., Physics, English, Russian" required />
       </div>
       <div class="field">
+        <label for="sub-category">Section</label>
+        <select id="sub-category" class="select">
+          <option value="academics" ${defaultCat === 'academics' ? 'selected' : ''}>Academics (Main Syllabus)</option>
+          <option value="personal" ${defaultCat === 'personal' ? 'selected' : ''}>Personal (Self-Directed Tracks)</option>
+        </select>
+      </div>
+      <div class="field">
         <label for="sub-mode">Subject Mode</label>
         <select id="sub-mode" class="select">
-          <option value="conceptual">Conceptual (Physics, Math, CS)</option>
-          <option value="memory">Memory (Inorganic Chem, Bio, Russian)</option>
-          <option value="expression">Expression (English, Rhetoric, Debates)</option>
+          <option value="conceptual" ${defaultMode === 'conceptual' ? 'selected' : ''}>Conceptual (Physics, Math, CS)</option>
+          <option value="memory" ${defaultMode === 'memory' ? 'selected' : ''}>Memory (Inorganic Chem, Bio, Grammar)</option>
+          <option value="expression" ${defaultMode === 'expression' ? 'selected' : ''}>Expression (English, Rhetoric, Debates)</option>
+          <option value="custom" ${defaultMode === 'custom' ? 'selected' : ''}>Custom (Self-Defined Milestones)</option>
         </select>
-        <div id="mode-hint" class="mode-hint">${esc(MODE_META.conceptual.hint)}</div>
+        <div id="mode-hint" class="mode-hint">${esc(MODE_META[defaultMode].hint)}</div>
       </div>
       <button type="submit" class="btn btn-primary">Create Subject</button>
     </form>
@@ -100,8 +114,8 @@ function showAddChapterModal() {
   openModal('Add Chapter', `
     <form id="form-add-chapter">
       <div class="field">
-        <label for="ch-name">Chapter Name</label>
-        <input id="ch-name" class="input" type="text" placeholder="e.g., Rotational Motion" required />
+        <label for="ch-name">Chapter / Unit Name</label>
+        <input id="ch-name" class="input" type="text" placeholder="e.g., Rotational Motion or Cyrillic Script" required />
       </div>
       <button type="submit" class="btn btn-primary">Create Chapter</button>
     </form>
@@ -178,6 +192,24 @@ elModalOverlay.addEventListener('click', (e) => {
   if (e.target === elModalOverlay) closeModal();
 });
 
+elModalBody.addEventListener('click', async (e) => {
+  const statFilter = e.target.closest('[data-stat-filter]');
+  if (statFilter && state.statModal) {
+    state.statModal.viewFilter = statFilter.dataset.statFilter;
+    return renderStatDrilldown(state.statModal, openModal);
+  }
+
+  const jumpTop = e.target.closest('[data-jump-topic]');
+  if (jumpTop) {
+    state.tab = 'syllabus';
+    state.subjectId = jumpTop.dataset.jumpSub;
+    state.chapterId = jumpTop.dataset.jumpCh;
+    state.topicId = jumpTop.dataset.jumpTopic;
+    closeModal();
+    return render();
+  }
+});
+
 elModalBody.addEventListener('change', (e) => {
   if (e.target.id === 'sub-mode') {
     const hint = document.getElementById('mode-hint');
@@ -193,9 +225,11 @@ elModalBody.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (e.target.id === 'form-add-subject') {
     const name = document.getElementById('sub-name').value.trim();
+    const category = document.getElementById('sub-category').value;
     const mode = document.getElementById('sub-mode').value;
     if (!name) return;
-    await putOne('subjects', { id: uid('sub'), name, mode, createdAt: Date.now() });
+    await putOne('subjects', { id: uid('sub'), name, category, mode, createdAt: Date.now() });
+    state.syllabusCategory = category;
     closeModal();
     showToast(`Added ${name}`);
     render();
@@ -222,6 +256,7 @@ elModalBody.addEventListener('submit', async (e) => {
       chapterId: state.chapterId,
       name,
       checks: {},
+      customTasks: [],
       coreClearedAt: null,
       notes: { skeleton: '', boundaries: '', triggers: '' },
       fsrs: null,
@@ -235,8 +270,67 @@ elModalBody.addEventListener('submit', async (e) => {
   }
 });
 
+dom.elMain.addEventListener('submit', async (e) => {
+  if (e.target.id === 'form-add-custom-task' && state.topicId) {
+    e.preventDefault();
+    const input = document.getElementById('custom-task-input');
+    const label = input?.value.trim();
+    if (!label) return;
+    const topic = await getOne('topics', state.topicId);
+    if (!topic) return;
+    topic.customTasks = Array.isArray(topic.customTasks) ? topic.customTasks : [];
+    topic.customTasks.push({ id: uid('ct'), label });
+    await putOne('topics', topic);
+    showToast('Milestone added');
+    render();
+  }
+});
+
 dom.elMain.addEventListener('click', async (e) => {
   if (await handleErrorClick(e, state, openModal, showToast, render)) return;
+
+  const catBtn = e.target.closest('[data-syl-cat]');
+  if (catBtn) {
+    state.syllabusCategory = catBtn.dataset.sylCat;
+    return render();
+  }
+
+  const statBtn = e.target.closest('[data-open-stat]');
+  if (statBtn) {
+    state.statModal = {
+      metric: statBtn.dataset.openStat,
+      scopeType: statBtn.dataset.statScope,
+      scopeId: statBtn.dataset.statId,
+      viewFilter: 'done'
+    };
+    return renderStatDrilldown(state.statModal, openModal);
+  }
+
+  const toggleSubCat = e.target.closest('[data-toggle-sub-cat]');
+  if (toggleSubCat) {
+    const sub = await getOne('subjects', toggleSubCat.dataset.toggleSubCat);
+    if (sub) {
+      sub.category = subjectCategory(sub) === 'personal' ? 'academics' : 'personal';
+      await putOne('subjects', sub);
+      state.syllabusCategory = sub.category;
+      showToast(`Moved to ${sub.category === 'personal' ? 'Personal' : 'Academics'}`);
+      render();
+    }
+    return;
+  }
+
+  const delCustomTask = e.target.closest('[data-del-custom-task]');
+  if (delCustomTask && state.topicId) {
+    if (!confirm('Remove this milestone?')) return;
+    const taskId = delCustomTask.dataset.delCustomTask;
+    const topic = await getOne('topics', state.topicId);
+    if (!topic) return;
+    topic.customTasks = (topic.customTasks || []).filter((t) => t.id !== taskId);
+    if (topic.checks) delete topic.checks[taskId];
+    await putOne('topics', topic);
+    showToast('Milestone removed');
+    return render();
+  }
 
   const lockedEl = e.target.closest('[data-locked-msg]');
   if (lockedEl) {
@@ -404,12 +498,14 @@ dom.elMain.addEventListener('change', async (e) => {
     topic.checks[taskId] = e.target.checked;
 
     const after = getTopicEvaluation(topic, subject.mode, activeErrCount);
-    if (after.clearedCore && !topic.coreClearedAt) {
+    if (!after.isCustom && after.clearedCore && !topic.coreClearedAt) {
       topic.coreClearedAt = Date.now();
     }
     await putOne('topics', topic);
 
-    if (!before.p5Unlocked && after.p5Unlocked) {
+    if (after.isCustom) {
+      if (!before.mastered && after.mastered) showToast('All custom milestones completed.');
+    } else if (!before.p5Unlocked && after.p5Unlocked) {
       showToast('P1-P3 cleared. Pillar 5 unlocked and Pillar 4 timers started.');
     } else if (!before.mastered && after.mastered) {
       showToast('Topic mastered.');
