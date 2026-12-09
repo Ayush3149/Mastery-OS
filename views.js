@@ -11,12 +11,130 @@ export function esc(str = '') {
     .replaceAll("'", '&#39;');
 }
 
+export function subjectCategory(sub) {
+  return sub?.category === 'personal' ? 'personal' : 'academics';
+}
+
 function activeErrorCountByTopic(errors) {
   const map = {};
   for (const e of errors) {
     if (!e.archived) map[e.topicId] = (map[e.topicId] || 0) + 1;
   }
   return map;
+}
+
+function buildStatsStrip(scopeType, scopeId, topics, subMap, errCounts) {
+  let coreCleared = 0;
+  let mastered = 0;
+  for (const t of topics) {
+    const mode = subMap[t.subjectId]?.mode || 'conceptual';
+    const ev = getTopicEvaluation(t, mode, errCounts[t.id] || 0);
+    if (ev.clearedCore) coreCleared++;
+    if (ev.mastered) mastered++;
+  }
+
+  return `
+    <div class="stats-strip">
+      <button type="button" class="stat-box stat-btn" data-open-stat="all" data-stat-scope="${esc(scopeType)}" data-stat-id="${esc(scopeId)}">
+        <div class="stat-value">${topics.length}</div>
+        <div class="stat-label">Topics</div>
+      </button>
+      <button type="button" class="stat-box stat-btn" data-open-stat="core" data-stat-scope="${esc(scopeType)}" data-stat-id="${esc(scopeId)}">
+        <div class="stat-value">${coreCleared}</div>
+        <div class="stat-label">P1-P3 Ready</div>
+      </button>
+      <button type="button" class="stat-box stat-btn" data-open-stat="mastered" data-stat-scope="${esc(scopeType)}" data-stat-id="${esc(scopeId)}">
+        <div class="stat-value">${mastered}</div>
+        <div class="stat-label">Mastered</div>
+      </button>
+    </div>
+  `;
+}
+
+export async function renderStatDrilldown(opts, openModal) {
+  const [subjects, chapters, topics, errors] = await Promise.all([
+    getAll('subjects'),
+    getAll('chapters'),
+    getAll('topics'),
+    getAll('errors')
+  ]);
+
+  const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
+  const chMap = Object.fromEntries(chapters.map((c) => [c.id, c]));
+  const errCounts = activeErrorCountByTopic(errors);
+
+  const isSubjectScope = opts.scopeType === 'subject';
+  const scopedTopics = isSubjectScope
+    ? topics.filter((t) => t.subjectId === opts.scopeId)
+    : topics.filter((t) => subjectCategory(subMap[t.subjectId]) === opts.scopeId);
+
+  const scopeTitle = isSubjectScope
+    ? (subMap[opts.scopeId]?.name || 'Subject')
+    : (opts.scopeId === 'personal' ? 'Personal' : 'Academics');
+
+  const evaluated = scopedTopics.map((t) => {
+    const mode = subMap[t.subjectId]?.mode || 'conceptual';
+    return {
+      topic: t,
+      sub: subMap[t.subjectId],
+      ch: chMap[t.chapterId],
+      ev: getTopicEvaluation(t, mode, errCounts[t.id] || 0)
+    };
+  });
+
+  const metricLabel = opts.metric === 'core'
+    ? 'P1-P3 Ready'
+    : opts.metric === 'mastered'
+      ? 'Mastered'
+      : 'All Topics';
+
+  const isDoneFn = (x) => (opts.metric === 'core' ? x.ev.clearedCore : x.ev.mastered);
+  const doneList = evaluated.filter(isDoneFn).sort((a, b) => b.ev.pct - a.ev.pct);
+  const remList = evaluated.filter((x) => !isDoneFn(x)).sort((a, b) => b.ev.pct - a.ev.pct);
+
+  const showToggle = opts.metric !== 'all';
+  const activeFilter = opts.viewFilter === 'remaining' ? 'remaining' : 'done';
+  const displayList = !showToggle
+    ? evaluated.sort((a, b) => b.ev.pct - a.ev.pct)
+    : (activeFilter === 'remaining' ? remList : doneList);
+
+  let html = '';
+  if (showToggle) {
+    html += `
+      <div class="pill-row">
+        <button type="button" class="filter-pill ${activeFilter === 'done' ? 'active' : ''}" data-stat-filter="done">Done (${doneList.length})</button>
+        <button type="button" class="filter-pill ${activeFilter === 'remaining' ? 'active' : ''}" data-stat-filter="remaining">Remaining (${remList.length})</button>
+      </div>
+    `;
+  }
+
+  if (displayList.length === 0) {
+    const emptyMsg = !showToggle
+      ? 'No topics added in this section yet.'
+      : activeFilter === 'done'
+        ? `No topics have cleared ${metricLabel} here yet.`
+        : `Every topic here has cleared ${metricLabel}.`;
+    html += `<div class="picker-empty">${esc(emptyMsg)}</div>`;
+  } else {
+    html += `<div class="drill-list">`;
+    for (const item of displayList) {
+      const meta = isSubjectScope
+        ? (item.ch?.name || 'Chapter')
+        : `${item.sub?.name || 'Subject'} · ${item.ch?.name || 'Chapter'}`;
+      html += `
+        <button type="button" class="drill-item" data-jump-topic="${esc(item.topic.id)}" data-jump-sub="${esc(item.topic.subjectId)}" data-jump-ch="${esc(item.topic.chapterId)}">
+          <div style="min-width:0;">
+            <div class="drill-item-title">${esc(item.topic.name)}</div>
+            <div class="drill-item-meta">${esc(meta)}</div>
+          </div>
+          <span class="badge ${item.ev.mastered ? 'badge-success' : item.ev.clearedCore ? 'badge-warn' : ''}">${item.ev.pct}%</span>
+        </button>
+      `;
+    }
+    html += `</div>`;
+  }
+
+  openModal(`${scopeTitle} · ${metricLabel}`, html);
 }
 
 export async function renderView(state, dom) {
@@ -28,7 +146,7 @@ export async function renderView(state, dom) {
     if (state.topicId) return renderTopicView(state, dom);
     if (state.chapterId) return renderChapterView(state, dom);
     if (state.subjectId) return renderSubjectView(state, dom);
-    return renderSubjectsDashboard(dom);
+    return renderSubjectsDashboard(state, dom);
   }
   if (state.tab === 'errors') return renderErrorsView(state, dom);
   if (state.tab === 'review') {
@@ -37,13 +155,8 @@ export async function renderView(state, dom) {
   if (state.tab === 'settings') return renderSettingsView(dom);
 }
 
-async function renderSubjectsDashboard(dom) {
-  dom.elBack.classList.add('hidden');
-  dom.elTitle.textContent = 'Mastery-OS';
-  dom.elSub.textContent = '5-Pillar Syllabus Engine';
-  dom.elAction.textContent = '+ Subject';
-  dom.elAction.classList.remove('hidden');
-  dom.elAction.dataset.action = 'add-subject';
+async function renderSubjectsDashboard(state, dom) {
+  const cat = state.syllabusCategory === 'personal' ? 'personal' : 'academics';
 
   const [subjects, chapters, topics, errors] = await Promise.all([
     getAll('subjects'),
@@ -52,40 +165,47 @@ async function renderSubjectsDashboard(dom) {
     getAll('errors')
   ]);
 
-  const errCounts = activeErrorCountByTopic(errors);
-  let masteredTopics = 0;
-  let coreCleared = 0;
-  const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
+  const acadSubs = subjects.filter((s) => subjectCategory(s) === 'academics');
+  const persSubs = subjects.filter((s) => subjectCategory(s) === 'personal');
+  const catSubs = cat === 'personal' ? persSubs : acadSubs;
+  const catSubIds = new Set(catSubs.map((s) => s.id));
+  const catTopics = topics.filter((t) => catSubIds.has(t.subjectId));
 
-  for (const t of topics) {
-    const mode = subMap[t.subjectId]?.mode || 'conceptual';
-    const ev = getTopicEvaluation(t, mode, errCounts[t.id] || 0);
-    if (ev.clearedCore) coreCleared++;
-    if (ev.mastered) masteredTopics++;
-  }
+  const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
+  const errCounts = activeErrorCountByTopic(errors);
+
+  dom.elBack.classList.add('hidden');
+  dom.elTitle.textContent = 'Mastery-OS';
+  dom.elSub.textContent = `${cat === 'personal' ? 'Personal Tracks' : 'Academics'} · ${catSubs.length} subject${catSubs.length === 1 ? '' : 's'}`;
+  dom.elAction.textContent = '+ Subject';
+  dom.elAction.classList.remove('hidden');
+  dom.elAction.dataset.action = 'add-subject';
 
   let html = `
-    <div class="stats-strip">
-      <div class="stat-box"><div class="stat-value">${topics.length}</div><div class="stat-label">Topics</div></div>
-      <div class="stat-box"><div class="stat-value">${coreCleared}</div><div class="stat-label">P1-P3 Ready</div></div>
-      <div class="stat-box"><div class="stat-value">${masteredTopics}</div><div class="stat-label">Mastered</div></div>
+    <div class="pill-row">
+      <button type="button" class="filter-pill ${cat === 'academics' ? 'active' : ''}" data-syl-cat="academics">Academics (${acadSubs.length})</button>
+      <button type="button" class="filter-pill ${cat === 'personal' ? 'active' : ''}" data-syl-cat="personal">Personal (${persSubs.length})</button>
     </div>
+    ${buildStatsStrip('category', cat, catTopics, subMap, errCounts)}
   `;
 
-  if (subjects.length === 0) {
+  if (catSubs.length === 0) {
     html += `
       <div class="empty-state">
-        <h2>Your Syllabus Tree is Empty</h2>
-        <p>Add your first subject with its Subject Mode, or load a starter layout to test the 5-Pillar gates immediately.</p>
+        <h2>${cat === 'personal' ? 'No Personal Tracks Yet' : 'Your Academic Syllabus is Empty'}</h2>
+        <p>${cat === 'personal'
+          ? 'Add independent tracks like Russian, coding projects, or reading with either a 5-Pillar mode or Custom milestones.'
+          : 'Add your school subjects with their Subject Mode, or load a starter layout to test the 5-Pillar gates.'}</p>
         <div class="stack-btns">
-          <button class="btn btn-primary" data-click="open-add-subject">+ Add First Subject</button>
-          <button class="btn" data-click="load-starter">Load Starter Syllabus (PCM + CS + English)</button>
+          <button class="btn btn-primary" data-click="open-add-subject">+ Add ${cat === 'personal' ? 'Personal Track' : 'Academic Subject'}</button>
+          ${cat === 'academics' ? '<button class="btn" data-click="load-starter">Load Starter Syllabus (PCM + CS + English)</button>' : ''}
         </div>
       </div>
     `;
   } else {
-    html += `<div class="section-label">Subjects (${subjects.length})</div><div class="card-list">`;
-    for (const sub of subjects) {
+    const sectionHeading = `${cat === 'personal' ? 'Personal' : 'Academics'} · ${catSubs.length} Subject${catSubs.length === 1 ? '' : 's'}`;
+    html += `<div class="section-label">${sectionHeading}</div><div class="card-list">`;
+    for (const sub of catSubs) {
       const subChs = chapters.filter((c) => c.subjectId === sub.id);
       const subTops = topics.filter((t) => t.subjectId === sub.id);
       const avgPct = subTops.length
@@ -117,7 +237,7 @@ async function renderSubjectView(state, dom) {
   const subject = await getOne('subjects', state.subjectId);
   if (!subject) {
     state.subjectId = null;
-    return renderSubjectsDashboard(dom);
+    return renderSubjectsDashboard(state, dom);
   }
 
   const [chapters, topics, errors] = await Promise.all([
@@ -126,26 +246,32 @@ async function renderSubjectView(state, dom) {
     getAll('errors')
   ]);
   const errCounts = activeErrorCountByTopic(errors);
+  const subMap = { [subject.id]: subject };
+  const cat = subjectCategory(subject);
 
   dom.elBack.classList.remove('hidden');
   dom.elTitle.textContent = subject.name;
-  dom.elSub.textContent = `${MODE_META[subject.mode]?.label || 'Conceptual'} Mode`;
+  dom.elSub.textContent = `${cat === 'personal' ? 'Personal' : 'Academics'} · ${MODE_META[subject.mode]?.label || 'Conceptual'} Mode`;
   dom.elAction.textContent = '+ Chapter';
   dom.elAction.classList.remove('hidden');
   dom.elAction.dataset.action = 'add-chapter';
 
   let html = `
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
       <span class="badge badge-${esc(subject.mode)}">${esc(MODE_META[subject.mode]?.label || 'Conceptual')} Mode</span>
-      <button class="btn-ghost-sm danger" data-delete-subject="${esc(subject.id)}">Delete Subject</button>
+      <div class="topic-actions">
+        <button class="btn-ghost-sm" data-toggle-sub-cat="${esc(subject.id)}">Move to ${cat === 'personal' ? 'Academics' : 'Personal'}</button>
+        <button class="btn-ghost-sm danger" data-delete-subject="${esc(subject.id)}">Delete</button>
+      </div>
     </div>
+    ${buildStatsStrip('subject', subject.id, topics, subMap, errCounts)}
   `;
 
   if (chapters.length === 0) {
     html += `
       <div class="empty-state">
         <h2>No Chapters Yet</h2>
-        <p>Add chapters to ${esc(subject.name)} to start tracking topic mastery gates.</p>
+        <p>Add chapters or units to ${esc(subject.name)} to start tracking topic progress.</p>
         <button class="btn btn-primary" data-click="open-add-chapter">+ Add Chapter</button>
       </div>
     `;
@@ -155,7 +281,7 @@ async function renderSubjectView(state, dom) {
       const chTops = topics.filter((t) => t.chapterId === ch.id);
       const evals = chTops.map((t) => getTopicEvaluation(t, subject.mode, errCounts[t.id] || 0));
       const pct = evals.length ? Math.round(evals.reduce((a, e) => a + e.pct, 0) / evals.length) : 0;
-      const ready = evals.length > 0 && evals.every((e) => e.clearedCore);
+      const ready = subject.mode !== 'custom' && evals.length > 0 && evals.every((e) => e.clearedCore);
 
       html += `
         <div class="card card-clickable" data-open-chapter="${esc(ch.id)}">
@@ -190,7 +316,7 @@ async function renderChapterView(state, dom) {
   const errCounts = activeErrorCountByTopic(errors);
   const topics = await getByIndex('topics', 'by_chapter', chapter.id);
   const evals = topics.map((t) => ({ topic: t, ev: getTopicEvaluation(t, subject.mode, errCounts[t.id] || 0) }));
-  const allClearedP3 = evals.length > 0 && evals.every((x) => x.ev.clearedCore);
+  const allClearedP3 = subject.mode !== 'custom' && evals.length > 0 && evals.every((x) => x.ev.clearedCore);
 
   dom.elBack.classList.remove('hidden');
   dom.elTitle.textContent = chapter.name;
@@ -221,18 +347,28 @@ async function renderChapterView(state, dom) {
     html += `
       <div class="empty-state">
         <h2>No Topics Yet</h2>
-        <p>Break ${esc(chapter.name)} into focused topics so each clears Pre-Work through Pillar 5 cleanly.</p>
+        <p>Break ${esc(chapter.name)} into focused topics so progress is clean and measurable.</p>
         <button class="btn btn-primary" data-click="open-add-topic">+ Add Topic</button>
       </div>
     `;
   } else {
     html += `<div class="section-label">Topics (${topics.length})</div><div class="card-list">`;
     for (const { topic, ev } of evals) {
-      const dots = ev.stages.map((s) => {
-        const locked = s.key === 'p5' && !ev.p5Unlocked;
-        const cls = locked ? 'locked' : s.complete ? 'done' : s.done > 0 ? 'partial' : '';
-        return `<span class="p-dot ${cls}">${esc(s.code)}</span>`;
-      }).join('');
+      let dots = '';
+      if (ev.isCustom) {
+        const s = ev.stages[0];
+        const cls = s.tasks.length > 0 && s.complete ? 'done' : s.done > 0 ? 'partial' : '';
+        dots = `<span class="p-dot ${cls}">${s.done}/${s.tasks.length} Milestones</span>`;
+        if (s.activeErrorCount > 0) {
+          dots += `<span class="p-dot locked">${s.activeErrorCount} Active Err</span>`;
+        }
+      } else {
+        dots = ev.stages.map((s) => {
+          const locked = s.key === 'p5' && !ev.p5Unlocked;
+          const cls = locked ? 'locked' : s.complete ? 'done' : s.done > 0 ? 'partial' : '';
+          return `<span class="p-dot ${cls}">${esc(s.code)}</span>`;
+        }).join('');
+      }
 
       html += `
         <div class="card card-clickable" data-open-topic="${esc(topic.id)}">
@@ -267,14 +403,9 @@ async function renderTopicView(state, dom) {
   const activeErrCount = topicErrors.filter((e) => !e.archived).length;
   const ev = getTopicEvaluation(topic, subject.mode, activeErrCount);
 
-  if (ev.clearedCore && !topic.coreClearedAt) {
+  if (!ev.isCustom && ev.clearedCore && !topic.coreClearedAt) {
     topic.coreClearedAt = Date.now();
     await putOne('topics', topic);
-  }
-
-  if (state.openPillars[topic.id] === undefined) {
-    const firstOpen = ev.stages.find((s) => !s.complete && (s.key !== 'p5' || ev.p5Unlocked));
-    state.openPillars[topic.id] = firstOpen ? firstOpen.key : 'p1';
   }
 
   dom.elBack.classList.remove('hidden');
@@ -282,13 +413,25 @@ async function renderTopicView(state, dom) {
   dom.elSub.textContent = `${subject.name} · ${chapter.name}`;
   dom.elAction.classList.add('hidden');
 
+  const summaryText = ev.isCustom
+    ? (ev.stages[0].tasks.length === 0
+      ? 'Add custom milestones below to build your own track.'
+      : ev.mastered
+        ? 'All custom milestones cleared.'
+        : `${ev.stages[0].done} of ${ev.stages[0].tasks.length} milestones completed.`)
+    : (ev.mastered
+      ? 'All 5 mastery pillars cleared.'
+      : ev.p5Unlocked
+        ? 'Pillar 5 unlocked.'
+        : 'Clear Pillars 1, 2, and 3 to unlock Pillar 5.');
+
   let html = `
     <div class="card" style="margin-bottom:14px;">
       <div class="card-top">
         <div>
           <span class="badge badge-${esc(subject.mode)}">${esc(MODE_META[subject.mode]?.label || 'Conceptual')} Mode</span>
           <p class="card-meta" style="margin-top:8px;">
-            ${ev.mastered ? 'All 5 mastery pillars cleared.' : ev.p5Unlocked ? 'Pillar 5 unlocked.' : 'Clear Pillars 1, 2, and 3 to unlock Pillar 5.'}
+            ${summaryText}
             ${activeErrCount > 0 ? ` · ${activeErrCount} active error${activeErrCount === 1 ? '' : 's'}` : ''}
           </p>
         </div>
@@ -301,9 +444,59 @@ async function renderTopicView(state, dom) {
         <div class="progress-fill ${ev.pct === 100 ? 'complete' : ''}" style="width:${ev.pct}%"></div>
       </div>
     </div>
-    <div class="card-list">
   `;
 
+  if (ev.isCustom) {
+    const customStage = ev.stages[0];
+    html += `
+      <div class="card">
+        <div class="section-label" style="margin-top:0;">Custom Milestones (${customStage.done}/${customStage.tasks.length})</div>
+        <form id="form-add-custom-task" class="inline-add-row">
+          <input id="custom-task-input" class="input" type="text" placeholder="Add milestone (e.g., Master Cyrillic vowels)" required />
+          <button type="submit" class="btn btn-primary btn-inline">Add</button>
+        </form>
+    `;
+
+    if (customStage.tasks.length === 0) {
+      html += `<div class="picker-empty" style="padding:14px 4px;">No milestones yet. Define your own steps above.</div>`;
+    } else {
+      for (const task of customStage.tasks) {
+        const checked = !!(topic.checks && topic.checks[task.id]);
+        html += `
+          <div class="custom-task-row ${checked ? 'checked' : ''}">
+            <label class="custom-task-label">
+              <input type="checkbox" data-check-task="${esc(task.id)}" data-pillar-key="custom" ${checked ? 'checked' : ''} />
+              <span class="task-text">${esc(task.label)}</span>
+            </label>
+            <button type="button" class="btn-ghost-sm danger" data-del-custom-task="${esc(task.id)}">Remove</button>
+          </div>
+        `;
+      }
+    }
+
+    if (activeErrCount > 0) {
+      html += `
+        <div class="task-auto-row">
+          <div class="task-body">
+            <span class="task-text">Retire active errors for this topic (${activeErrCount} remaining)</span>
+            <div class="task-status locked">AUTO-TRACKED - Clears at 2/2 in Error Log</div>
+          </div>
+          <button type="button" class="btn-ghost-sm" data-jump-errors="${esc(subject.id)}">Open Log</button>
+        </div>
+      `;
+    }
+
+    html += `</div>`;
+    dom.elMain.innerHTML = html;
+    return;
+  }
+
+  if (state.openPillars[topic.id] === undefined) {
+    const firstOpen = ev.stages.find((s) => !s.complete && (s.key !== 'p5' || ev.p5Unlocked));
+    state.openPillars[topic.id] = firstOpen ? firstOpen.key : 'p1';
+  }
+
+  html += `<div class="card-list">`;
   for (const stage of ev.stages) {
     const isLocked = stage.key === 'p5' && !ev.p5Unlocked;
     const isOpen = state.openPillars[topic.id] === stage.key;
@@ -436,7 +629,7 @@ async function renderSettingsView(dom) {
         [DONE] Pass 1: Syllabus Tree, Subject Modes, Pillar Gates & JSON Backup<br/>
         [DONE] Pass 2A: Diagnostic Error Log (2/2 Strict Timer & Relapse Tracking)<br/>
         [DONE] Patch B: Strict Pillar 4 Timers & Auto Error Gate<br/>
-        [NEXT] Patch C: Academics/Personal Split, Custom Mode & Stat Drill-Downs<br/>
+        [DONE] Patch C: Academics/Personal Split, Custom Mode & Stat Drill-Downs<br/>
         [NEXT] Pass 2B: Session Runner (Struggle Floor & Word Guardrail)<br/>
         [NEXT] Pass 2C: Dual-Layer Note Vault<br/>
         [NEXT] Pass 3: Offline FSRS & Blind Interleaved Review<br/>
