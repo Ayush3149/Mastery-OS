@@ -1,6 +1,7 @@
 import { getAll, getOne, getByIndex, putOne, getStorageInfo } from './db.js';
 import { MODE_META, getPillar4LockInfo, getTopicEvaluation } from './pillars.js';
 import { renderErrorsView } from './errors.js';
+import { renderSessionRunner, renderTopicSessionsBlock, stopSessionTicker } from './sessions.js';
 
 export function esc(str = '') {
   return String(str)
@@ -141,6 +142,11 @@ export async function renderView(state, dom) {
   dom.elNav.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === state.tab);
   });
+
+  if (state.activeSession) {
+    return renderSessionRunner(state, dom);
+  }
+  stopSessionTicker();
 
   if (state.tab === 'syllabus') {
     if (state.topicId) return renderTopicView(state, dom);
@@ -301,7 +307,7 @@ async function renderSubjectView(state, dom) {
     html += `</div>`;
   }
   dom.elMain.innerHTML = html;
-}
+      }
 async function renderChapterView(state, dom) {
   const [subject, chapter, errors] = await Promise.all([
     getOne('subjects', state.subjectId),
@@ -389,11 +395,12 @@ async function renderChapterView(state, dom) {
 }
 
 async function renderTopicView(state, dom) {
-  const [subject, chapter, topic, topicErrors] = await Promise.all([
+  const [subject, chapter, topic, topicErrors, topicSessions] = await Promise.all([
     getOne('subjects', state.subjectId),
     getOne('chapters', state.chapterId),
     getOne('topics', state.topicId),
-    getByIndex('errors', 'by_topic', state.topicId)
+    getByIndex('errors', 'by_topic', state.topicId),
+    getByIndex('sessions', 'by_topic', state.topicId)
   ]);
   if (!subject || !chapter || !topic) {
     state.topicId = null;
@@ -443,6 +450,7 @@ async function renderTopicView(state, dom) {
       <div class="progress-track">
         <div class="progress-fill ${ev.pct === 100 ? 'complete' : ''}" style="width:${ev.pct}%"></div>
       </div>
+      <button type="button" class="btn btn-primary" style="margin-top:12px;" data-start-session="${esc(topic.id)}">Run Study Session</button>
     </div>
   `;
 
@@ -486,7 +494,7 @@ async function renderTopicView(state, dom) {
       `;
     }
 
-    html += `</div>`;
+    html += `</div>${renderTopicSessionsBlock(topicSessions)}`;
     dom.elMain.innerHTML = html;
     return;
   }
@@ -580,7 +588,7 @@ async function renderTopicView(state, dom) {
     html += `</div>`;
   }
 
-  html += `</div>`;
+  html += `</div>${renderTopicSessionsBlock(topicSessions)}`;
   dom.elMain.innerHTML = html;
 }
 
@@ -630,7 +638,7 @@ async function renderSettingsView(dom) {
         [DONE] Pass 2A: Diagnostic Error Log (2/2 Strict Timer & Relapse Tracking)<br/>
         [DONE] Patch B: Strict Pillar 4 Timers & Auto Error Gate<br/>
         [DONE] Patch C: Academics/Personal Split, Custom Mode & Stat Drill-Downs<br/>
-        [NEXT] Pass 2B: Session Runner (Struggle Floor & Word Guardrail)<br/>
+        [DONE] Pass 2B: Session Runner (Struggle Floor & Word Guardrail)<br/>
         [NEXT] Pass 2C: Dual-Layer Note Vault<br/>
         [NEXT] Pass 3: Offline FSRS & Blind Interleaved Review<br/>
         [NEXT] Pass 4: Standalone Phone PWA Install<br/>
@@ -638,4 +646,4 @@ async function renderSettingsView(dom) {
       </p>
     </div>
   `;
-}
+       }
