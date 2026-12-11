@@ -1074,4 +1074,47 @@ html, body {
   color: var(--muted);
   margin-top: 2px;
     }
+/* Pass 2B: Session Runner */
+.session-topic-pill {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sess-clock-card {
+  text-align: center;
+}
+
+.sess-clock-display {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 2.8rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  margin-top: 14px;
+  color: var(--text);
+}
+
+.sess-clock-sub {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.sess-goal-box {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  text-align: left;
+}
+
+.sess-ctrl-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 14px;
+}
 
