@@ -30,8 +30,17 @@ import {
   handleSessionStartSubmit,
   handleSessionClick,
   handleSessionInput,
-  handleSessionChange
+  handleSessionChange,
+  showSessionTopicErrorsModal,
+  isSessionNotesLocked,
+  updateSessionClockUI
 } from './sessions.js';
+import {
+  showTopicNotesModal,
+  showChapterSheetModal,
+  handleNotesModalClick,
+  handleNotesModalSubmit
+} from './notes.js';
 
 const state = {
   tab: 'syllabus',
@@ -210,6 +219,29 @@ elModalOverlay.addEventListener('click', (e) => {
 });
 
 elModalBody.addEventListener('click', async (e) => {
+  if (await handleNotesModalClick(e, state, openModal, () => updateSessionClockUI(state))) return;
+
+  const revealBtn = e.target.closest('[data-reveal-fix]');
+  if (revealBtn) {
+    if (state.activeSession && isSessionNotesLocked(state.activeSession)) {
+      showToast('Fix locked until your Struggle Floor hits 00:00.');
+      return;
+    }
+    const box = document.getElementById(`fix-box-${revealBtn.dataset.revealFix}`);
+    if (box) {
+      const showing = box.classList.contains('hidden');
+      box.classList.toggle('hidden');
+      revealBtn.textContent = showing ? 'Hide Breakthrough / Fix' : 'Reveal Breakthrough / Fix';
+    }
+    return;
+  }
+
+  const thumb = e.target.closest('[data-toggle-thumb]');
+  if (thumb) {
+    thumb.classList.toggle('expanded');
+    return;
+  }
+
   const statFilter = e.target.closest('[data-stat-filter]');
   if (statFilter && state.statModal) {
     state.statModal.viewFilter = statFilter.dataset.statFilter;
@@ -241,6 +273,8 @@ elModalBody.addEventListener('input', (e) => {
 });
 elModalBody.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (await handleNotesModalSubmit(e.target, closeModal, showToast, render)) return;
+
   if (e.target.id === 'form-add-subject') {
     const name = document.getElementById('sub-name').value.trim();
     const category = document.getElementById('sub-category').value;
@@ -274,8 +308,10 @@ elModalBody.addEventListener('submit', async (e) => {
       chapterId: state.chapterId,
       name,
       checks: {},
+      checkDates: {},
       customTasks: [],
       coreClearedAt: null,
+      masteredAt: null,
       notes: { skeleton: '', boundaries: '', triggers: '' },
       fsrs: null,
       createdAt: Date.now()
@@ -311,8 +347,36 @@ dom.elMain.addEventListener('submit', async (e) => {
 });
 
 dom.elMain.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-sess-open-notes]') && state.activeSession) {
+    await showTopicNotesModal(state.activeSession.topicId, openModal, {
+      session: state.activeSession,
+      locked: isSessionNotesLocked(state.activeSession),
+      activeTab: 'topic'
+    });
+    updateSessionClockUI(state);
+    return;
+  }
+
+  if (e.target.closest('[data-sess-open-errors]') && state.activeSession) {
+    return showSessionTopicErrorsModal(state, openModal);
+  }
+
   if (await handleSessionClick(e, state, showToast, render)) return;
   if (await handleErrorClick(e, state, openModal, showToast, render)) return;
+
+  const openNotesBtn = e.target.closest('[data-open-topic-notes]');
+  if (openNotesBtn) {
+    return showTopicNotesModal(openNotesBtn.dataset.openTopicNotes, openModal, {
+      session: null,
+      locked: false,
+      activeTab: 'topic'
+    });
+  }
+
+  const openSheetBtn = e.target.closest('[data-open-chapter-sheet]');
+  if (openSheetBtn) {
+    return showChapterSheetModal(openSheetBtn.dataset.openChapterSheet, openModal);
+  }
 
   const startSessBtn = e.target.closest('[data-start-session]');
   if (startSessBtn) {
@@ -367,6 +431,7 @@ dom.elMain.addEventListener('click', async (e) => {
     if (!topic) return;
     topic.customTasks = (topic.customTasks || []).filter((t) => t.id !== taskId);
     if (topic.checks) delete topic.checks[taskId];
+    if (topic.checkDates) delete topic.checkDates[taskId];
     await putOne('topics', topic);
     showToast('Milestone removed');
     return render();
@@ -536,7 +601,7 @@ dom.elMain.addEventListener('change', async (e) => {
       }
     }
 
-        topic.checks = topic.checks || {};
+    topic.checks = topic.checks || {};
     topic.checkDates = topic.checkDates || {};
     topic.checks[taskId] = e.target.checked;
     if (e.target.checked) {
@@ -554,7 +619,6 @@ dom.elMain.addEventListener('change', async (e) => {
     } else if (!after.mastered && topic.masteredAt) {
       topic.masteredAt = null;
     }
-    
     await putOne('topics', topic);
 
     if (after.isCustom) {
