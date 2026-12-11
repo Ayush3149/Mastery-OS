@@ -2,6 +2,7 @@ import { getAll, getOne, getByIndex, putOne, getStorageInfo } from './db.js';
 import { MODE_META, getPillar4LockInfo, getTopicEvaluation } from './pillars.js';
 import { renderErrorsView } from './errors.js';
 import { renderSessionRunner, renderTopicSessionsBlock, stopSessionTicker } from './sessions.js';
+import { renderTopicNotesCard, renderChapterSheetCard } from './notes.js';
 
 export function esc(str = '') {
   return String(str)
@@ -341,13 +342,15 @@ async function renderChapterView(state, dom) {
     html += `
       <div class="banner ${chapter.compressionDone ? 'done' : ''}">
         <h3>${chapter.compressionDone ? 'Chapter Compression Cleared' : 'Chapter Compression Unlocked'}</h3>
-        <p>Every topic cleared Pillars 1-3. Compress this chapter onto a single 1-Page Layer 2 Trigger Sheet and run multi-topic fusion.</p>
+        <p>Every topic cleared Pillars 1-3. Compress this chapter onto the 1-Page Layer 2 Trigger Sheet below and run multi-topic fusion.</p>
         <button class="btn ${chapter.compressionDone ? '' : 'btn-primary'}" data-toggle-compression="${esc(chapter.id)}">
           ${chapter.compressionDone ? 'Trigger Sheet & Fusion Completed' : 'Mark Layer 2 Trigger Sheet Done'}
         </button>
       </div>
     `;
   }
+
+  html += renderChapterSheetCard(chapter);
 
   if (topics.length === 0) {
     html += `
@@ -450,7 +453,10 @@ async function renderTopicView(state, dom) {
       <div class="progress-track">
         <div class="progress-fill ${ev.pct === 100 ? 'complete' : ''}" style="width:${ev.pct}%"></div>
       </div>
-      <button type="button" class="btn btn-primary" style="margin-top:12px;" data-start-session="${esc(topic.id)}">Run Study Session</button>
+      <div class="btn-row-2" style="margin-top:12px;">
+        <button type="button" class="btn btn-primary" data-start-session="${esc(topic.id)}">Run Session</button>
+        <button type="button" class="btn" data-open-topic-notes="${esc(topic.id)}">Note Vault</button>
+      </div>
     </div>
   `;
 
@@ -494,7 +500,7 @@ async function renderTopicView(state, dom) {
       `;
     }
 
-    html += `</div>${renderTopicSessionsBlock(topicSessions)}`;
+    html += `</div>${renderTopicNotesCard(topic, chapter, subject.mode)}${renderTopicSessionsBlock(topicSessions)}`;
     dom.elMain.innerHTML = html;
     return;
   }
@@ -588,7 +594,7 @@ async function renderTopicView(state, dom) {
     html += `</div>`;
   }
 
-  html += `</div>${renderTopicSessionsBlock(topicSessions)}`;
+  html += `</div>${renderTopicNotesCard(topic, chapter, subject.mode)}${renderTopicSessionsBlock(topicSessions)}`;
   dom.elMain.innerHTML = html;
 }
 
@@ -638,12 +644,12 @@ async function renderSettingsView(dom) {
         [DONE] Pass 2A: Diagnostic Error Log (2/2 Strict Timer & Relapse Tracking)<br/>
         [DONE] Patch B: Strict Pillar 4 Timers & Auto Error Gate<br/>
         [DONE] Patch C: Academics/Personal Split, Custom Mode & Stat Drill-Downs<br/>
-        [DONE] Pass 2B: Session Runner (Struggle Floor & Word Guardrail)<br/>
-        [NEXT] Pass 2C: Dual-Layer Note Vault<br/>
+        [DONE] Pass 2B: Session Runner (Struggle Floor, Word Guardrail & Bell Cues)<br/>
+        [DONE] Pass 2C: Dual-Layer Note Vault & In-Session Tools<br/>
         [NEXT] Pass 3: Offline FSRS & Blind Interleaved Review<br/>
         [NEXT] Pass 4: Standalone Phone PWA Install<br/>
         [NEXT] Pass 5: Gemini BYOK AI Critic & Question Engine
       </p>
     </div>
   `;
-       }
+}
