@@ -1,14 +1,11 @@
-import { getOne, getByIndex, putOne, deleteOne, uid } from './db.js';
-import { getTopicEvaluation } from './pillars.js';
+import { getOne, getByIndex, putOne, uid } from './db.js';
+import { PILLAR_TEMPLATES, getTopicEvaluation } from './pillars.js';
 
-const PILLAR_LABELS = {
-  p0: 'PRE - Pre-Work Capture',
-  p1: 'P1 - Structural Encoding',
-  p2: 'P2 - Boundaries & Archetypes',
-  p3: 'P3 - Higher-Order (Struggle Floor)',
-  p4: 'P4 - Timed Cold Review',
-  p5: 'P5 - Synthesis & Advanced (Struggle Floor)',
-  custom: 'Custom Milestone Session'
+const GOAL_PLACEHOLDERS = {
+  conceptual: 'e.g., Solve 4 friction problems cold without peeking',
+  memory: 'e.g., Cold dump exception table and drill 10 contrast traps',
+  expression: 'e.g., Draft 150-word debate rebuttal with 3 active vocab words',
+  custom: 'e.g., Write and read all 33 Cyrillic letters from memory'
 };
 
 const OUTCOME_LABELS = {
@@ -17,7 +14,17 @@ const OUTCOME_LABELS = {
   stuck: 'Stuck - Needs Follow-Up'
 };
 
+const ALERT_CYCLE = ['sound', 'vibrate', 'silent'];
+const ALERT_TEXT = {
+  sound: 'Alert: Sound + Vib',
+  vibrate: 'Alert: Vibrate Only',
+  silent: 'Alert: Silent'
+};
+
 let tickTimer = null;
+let audioCtx = null;
+let wakeLockSentinel = null;
+let lastActiveSessionRef = null;
 
 function esc(str = '') {
   return String(str)
@@ -27,6 +34,124 @@ function esc(str = '') {
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 }
+
+function getPref(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v;
+  } catch {
+    return fallback;
+  }
+}
+
+function setPref(key, val) {
+  try {
+    localStorage.setItem(key, String(val));
+  } catch {}
+}
+
+function getPillarOptionLabel(mode, stage) {
+  const base = `${stage.code} - ${stage.title}`;
+  if (stage.key === 'p3' || stage.key === 'p5') return `${base} (Struggle Floor)`;
+  return base;
+}
+
+function getPillarHeaderLabel(mode, pillarKey) {
+  if (pillarKey === 'custom' || mode === 'custom') return 'Custom Milestone Session';
+  const tpl = PILLAR_TEMPLATES[mode] || PILLAR_TEMPLATES.conceptual;
+  const stage = tpl.find((s) => s.key === pillarKey);
+  return stage ? `${stage.code} - ${stage.title}` : pillarKey.toUpperCase();
+}
+
+function unlockAudio() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return audioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function playToneSequence(notes) {
+  const ctx = unlockAudio();
+  if (!ctx) return;
+  try {
+    let t = ctx.currentTime + 0.02;
+    for (const [freq, dur, gap, gainPeak] of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(gainPeak, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+      t += dur + gap;
+    }
+  } catch {}
+}
+
+function triggerCue(alertMode, type) {
+  if (alertMode === 'silent') return;
+
+  if (navigator.vibrate) {
+    if (type === 'warn') navigator.vibrate([70]);
+    else if (type === 'floor') navigator.vibrate([120, 80, 120]);
+    else if (type === 'target') navigator.vibrate([220, 100, 220, 100, 320]);
+  }
+
+  if (alertMode !== 'sound') return;
+
+  if (type === 'warn') {
+    playToneSequence([[440, 0.12, 0.05, 0.12]]);
+  } else if (type === 'floor') {
+    playToneSequence([
+      [523.25, 0.16, 0.08, 0.18],
+      [659.25, 0.24, 0.05, 0.2]
+    ]);
+  } else if (type === 'target') {
+    playToneSequence([
+      [659.25, 0.16, 0.09, 0.24],
+      [659.25, 0.16, 0.09, 0.24],
+      [880.0, 0.34, 0.05, 0.26]
+    ]);
+  }
+}
+
+async function acquireWakeLock(sess) {
+  if (!sess || !sess.keepAwake || sess.paused) return;
+  if (!('wakeLock' in navigator)) return;
+  try {
+    if (wakeLockSentinel) return;
+    wakeLockSentinel = await navigator.wakeLock.request('screen');
+    wakeLockSentinel.addEventListener('release', () => {
+      wakeLockSentinel = null;
+    });
+  } catch {}
+}
+
+async function releaseWakeLock() {
+  try {
+    if (wakeLockSentinel) {
+      await wakeLockSentinel.release();
+      wakeLockSentinel = null;
+    }
+  } catch {
+    wakeLockSentinel = null;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && lastActiveSessionRef) {
+    acquireWakeLock(lastActiveSessionRef);
+  }
+});
 
 export function countWords(text = '') {
   const trimmed = String(text).trim();
@@ -105,14 +230,14 @@ export async function showStartSessionModal(topicId, openModal, showToast) {
     pillarOptionsHtml = ev.stages.map((s) => {
       const locked = s.key === 'p5' && !ev.p5Unlocked;
       const sel = s.key === defaultPillar ? 'selected' : '';
-      const label = locked
-        ? `${PILLAR_LABELS[s.key]} [LOCKED - Clear P1-P3]`
-        : PILLAR_LABELS[s.key];
+      const baseLabel = getPillarOptionLabel(subject.mode, s);
+      const label = locked ? `${baseLabel} [LOCKED - Clear P1-P3]` : baseLabel;
       return `<option value="${esc(s.key)}" ${sel} ${locked ? 'disabled' : ''}>${esc(label)}</option>`;
     }).join('');
   }
 
   const isExpression = subject.mode === 'expression';
+  const goalPlaceholder = GOAL_PLACEHOLDERS[subject.mode] || GOAL_PLACEHOLDERS.conceptual;
 
   openModal('Start Study Session', `
     <form id="form-start-session" data-topic-id="${esc(topic.id)}" data-mode="${esc(subject.mode)}">
@@ -152,7 +277,7 @@ export async function showStartSessionModal(topicId, openModal, showToast) {
 
       <div class="field">
         <label for="sess-goal">Concrete Session Target (Optional)</label>
-        <input id="sess-goal" class="input" type="text" placeholder="e.g., Solve 4 friction problems cold without peeking" />
+        <input id="sess-goal" class="input" type="text" placeholder="${esc(goalPlaceholder)}" />
       </div>
 
       <button type="submit" class="btn btn-primary">Begin Session</button>
@@ -177,6 +302,8 @@ export function handleSessionModalChange(e) {
 }
 
 export async function handleSessionStartSubmit(form, state, closeModal, showToast, render) {
+  unlockAudio();
+
   const topicId = form.dataset.topicId;
   const pillarKey = form.querySelector('#sess-pillar').value;
   const durSec = Number(form.querySelector('#sess-duration').value) || 0;
@@ -214,6 +341,8 @@ export async function handleSessionStartSubmit(form, state, closeModal, showToas
   }
 
   const isStruggleFloor = pillarKey === 'p3' || pillarKey === 'p5';
+  const savedAlert = getPref('mastery_alert_mode', 'sound');
+  const savedWake = getPref('mastery_wake_lock', '1') !== '0';
 
   state.activeSession = {
     topicId: topic.id,
@@ -231,6 +360,10 @@ export async function handleSessionStartSubmit(form, state, closeModal, showToas
     startedAt: Date.now(),
     accumulatedMs: 0,
     paused: false,
+    alertMode: ALERT_CYCLE.includes(savedAlert) ? savedAlert : 'sound',
+    keepAwake: savedWake,
+    warnFired: false,
+    endFired: false,
     draft: '',
     outcome: 'clean',
     note: ''
@@ -248,7 +381,7 @@ export function renderTopicSessionsBlock(sessions) {
     return `
       <div class="section-label">Session Log (0)</div>
       <div class="card">
-        <p class="card-meta" style="margin:0;">No study sessions logged on this topic yet. Tap <strong>Run Session</strong> above to enforce a Struggle Floor or timed sprint.</p>
+        <p class="card-meta" style="margin:0;">No study sessions logged on this topic yet. Tap <strong>Run Study Session</strong> above to start a Struggle Floor or timed block.</p>
       </div>
     `;
   }
@@ -287,6 +420,8 @@ export function stopSessionTicker() {
     clearInterval(tickTimer);
     tickTimer = null;
   }
+  lastActiveSessionRef = null;
+  releaseWakeLock();
 }
 
 function getCompleteGateState(sess, elapsedSec) {
@@ -337,6 +472,10 @@ export function updateSessionClockUI(state) {
         badgeEl.className = 'badge badge-warn';
       }
     } else {
+      if (!sess.endFired && !sess.paused) {
+        sess.endFired = true;
+        triggerCue(sess.alertMode, 'floor');
+      }
       clockEl.textContent = formatClock(elapsed);
       if (subEl) subEl.textContent = `Struggle floor cleared (${Math.round(sess.floorSec / 60)}m min met)`;
       if (badgeEl) {
@@ -351,6 +490,16 @@ export function updateSessionClockUI(state) {
   } else if (sess.targetSec > 0) {
     const rem = Math.max(0, sess.targetSec - elapsed);
     const pct = Math.min(100, Math.round((elapsed / sess.targetSec) * 100));
+    if (!sess.paused) {
+      if (sess.targetSec >= 180 && rem <= 60 && rem > 0 && !sess.warnFired) {
+        sess.warnFired = true;
+        triggerCue(sess.alertMode, 'warn');
+      }
+      if (rem === 0 && !sess.endFired) {
+        sess.endFired = true;
+        triggerCue(sess.alertMode, 'target');
+      }
+    }
     clockEl.textContent = rem > 0 ? formatClock(rem) : `+${formatClock(elapsed - sess.targetSec)}`;
     if (subEl) {
       subEl.textContent = rem > 0
@@ -399,6 +548,8 @@ export function updateSessionClockUI(state) {
 
 export function startSessionTicker(state) {
   stopSessionTicker();
+  lastActiveSessionRef = state.activeSession;
+  acquireWakeLock(state.activeSession);
   updateSessionClockUI(state);
   tickTimer = setInterval(() => updateSessionClockUI(state), 500);
 }
@@ -409,7 +560,7 @@ export function renderSessionRunner(state, dom) {
 
   dom.elBack.classList.add('hidden');
   dom.elTitle.textContent = sess.topicName;
-  dom.elSub.textContent = `${sess.subjectName} · ${PILLAR_LABELS[sess.pillarKey] || 'Session'}`;
+  dom.elSub.textContent = `${sess.subjectName} · ${getPillarHeaderLabel(sess.mode, sess.pillarKey)}`;
   dom.elAction.textContent = '+ Error';
   dom.elAction.classList.remove('hidden');
   dom.elAction.dataset.action = 'add-error-session';
@@ -419,6 +570,11 @@ export function renderSessionRunner(state, dom) {
   const notePlaceholder = (sess.pillarKey === 'p3' || sess.pillarKey === 'p5')
     ? 'Log exact dead-end vs. breakthrough insight from this session'
     : 'Key takeaway, bottleneck, or next step from this session';
+
+  const wakeSupported = 'wakeLock' in navigator;
+  const wakeText = !wakeSupported
+    ? 'Screen: Auto-Sleep'
+    : (sess.keepAwake ? 'Screen: Always On' : 'Screen: Auto-Sleep');
 
   let html = `
     <div class="card sess-clock-card">
@@ -432,6 +588,11 @@ export function renderSessionRunner(state, dom) {
 
       ${hasBar ? '<div class="progress-track" style="margin-top:12px;"><div id="sess-progress" class="progress-fill" style="width:0%"></div></div>' : ''}
       ${sess.goal ? `<div class="sess-goal-box"><span class="err-label">Target</span><div class="err-subtext">${esc(sess.goal)}</div></div>` : ''}
+
+      <div class="pill-row" style="margin-top:14px; margin-bottom:0;">
+        <button type="button" class="filter-pill ${sess.alertMode !== 'silent' ? 'active' : ''}" data-sess-cycle-alert="1">${esc(ALERT_TEXT[sess.alertMode] || ALERT_TEXT.sound)}</button>
+        <button type="button" class="filter-pill ${wakeSupported && sess.keepAwake ? 'active' : ''}" data-sess-toggle-wake="1">${esc(wakeText)}</button>
+      </div>
 
       <div class="sess-ctrl-row">
         <button type="button" class="btn" data-sess-toggle-pause="1">${sess.paused ? 'Resume Timer' : 'Pause Timer'}</button>
@@ -501,13 +662,43 @@ export async function handleSessionClick(e, state, showToast, render) {
   const sess = state.activeSession;
   if (!sess) return false;
 
+  const alertBtn = e.target.closest('[data-sess-cycle-alert]');
+  if (alertBtn) {
+    unlockAudio();
+    const idx = ALERT_CYCLE.indexOf(sess.alertMode);
+    sess.alertMode = ALERT_CYCLE[(idx + 1) % ALERT_CYCLE.length];
+    setPref('mastery_alert_mode', sess.alertMode);
+    alertBtn.textContent = ALERT_TEXT[sess.alertMode];
+    alertBtn.classList.toggle('active', sess.alertMode !== 'silent');
+    showToast(ALERT_TEXT[sess.alertMode]);
+    return true;
+  }
+
+  const wakeBtn = e.target.closest('[data-sess-toggle-wake]');
+  if (wakeBtn) {
+    if (!('wakeLock' in navigator)) {
+      showToast('Screen Wake Lock is not supported in this browser.');
+      return true;
+    }
+    sess.keepAwake = !sess.keepAwake;
+    setPref('mastery_wake_lock', sess.keepAwake ? '1' : '0');
+    if (sess.keepAwake) await acquireWakeLock(sess);
+    else await releaseWakeLock();
+    wakeBtn.textContent = sess.keepAwake ? 'Screen: Always On' : 'Screen: Auto-Sleep';
+    wakeBtn.classList.toggle('active', sess.keepAwake);
+    showToast(sess.keepAwake ? 'Screen will stay awake during session.' : 'Screen auto-sleep restored.');
+    return true;
+  }
+
   if (e.target.closest('[data-sess-toggle-pause]')) {
     if (sess.paused) {
       sess.startedAt = Date.now();
       sess.paused = false;
+      acquireWakeLock(sess);
     } else {
       sess.accumulatedMs += Date.now() - sess.startedAt;
       sess.paused = true;
+      releaseWakeLock();
     }
     const btn = e.target.closest('[data-sess-toggle-pause]');
     if (btn) btn.textContent = sess.paused ? 'Resume Timer' : 'Pause Timer';
@@ -560,4 +751,5 @@ export async function handleSessionClick(e, state, showToast, render) {
   }
 
   return false;
-      }
+        }
+        
