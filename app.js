@@ -24,6 +24,14 @@ import {
   handleErrorSubmit,
   handleErrorClick
 } from './errors.js';
+import {
+  showStartSessionModal,
+  handleSessionModalChange,
+  handleSessionStartSubmit,
+  handleSessionClick,
+  handleSessionInput,
+  handleSessionChange
+} from './sessions.js';
 
 const state = {
   tab: 'syllabus',
@@ -33,6 +41,7 @@ const state = {
   topicId: null,
   openPillars: {},
   statModal: null,
+  activeSession: null,
   errorFilter: 'active',
   errorSubjectFilter: 'all'
 };
@@ -64,7 +73,7 @@ function openModal(title, html) {
   elModalTitle.textContent = title;
   elModalBody.innerHTML = html;
   elModalOverlay.classList.remove('hidden');
-  const firstInput = elModalBody.querySelector('input:not([type="file"]):not([type="search"]), select');
+  const firstInput = elModalBody.querySelector('input:not([type="file"]):not([type="search"]):not(.hidden), select');
   if (firstInput) setTimeout(() => firstInput.focus(), 40);
 }
 
@@ -157,6 +166,7 @@ async function deleteSubjectCascade(subjectId) {
 }
 
 dom.elBack.addEventListener('click', () => {
+  if (state.activeSession) return;
   if (state.topicId) state.topicId = null;
   else if (state.chapterId) state.chapterId = null;
   else if (state.subjectId) state.subjectId = null;
@@ -172,11 +182,18 @@ dom.elAction.addEventListener('click', () => {
     const subId = state.errorSubjectFilter !== 'all' ? state.errorSubjectFilter : null;
     showAddErrorModal(openModal, showToast, { subjectId: subId });
   }
+  if (act === 'add-error-session' && state.activeSession) {
+    showAddErrorModal(openModal, showToast, { topicId: state.activeSession.topicId });
+  }
 });
 
 dom.elNav.addEventListener('click', (e) => {
   const btn = e.target.closest('.nav-btn');
   if (!btn) return;
+  if (state.activeSession) {
+    showToast('Finish or abort your active session first.');
+    return;
+  }
   const target = btn.dataset.tab;
   if (target === 'syllabus' && state.tab === 'syllabus') {
     state.subjectId = null;
@@ -216,6 +233,7 @@ elModalBody.addEventListener('change', (e) => {
     if (hint) hint.textContent = MODE_META[e.target.value]?.hint || '';
   }
   handleErrorModalChange(e);
+  handleSessionModalChange(e);
 });
 
 elModalBody.addEventListener('input', (e) => {
@@ -267,7 +285,13 @@ elModalBody.addEventListener('submit', async (e) => {
     render();
   } else if (e.target.id === 'form-add-error') {
     await handleErrorSubmit(e.target, closeModal, showToast, render);
+  } else if (e.target.id === 'form-start-session') {
+    await handleSessionStartSubmit(e.target, state, closeModal, showToast, render);
   }
+});
+
+dom.elMain.addEventListener('input', (e) => {
+  handleSessionInput(e, state);
 });
 
 dom.elMain.addEventListener('submit', async (e) => {
@@ -287,7 +311,23 @@ dom.elMain.addEventListener('submit', async (e) => {
 });
 
 dom.elMain.addEventListener('click', async (e) => {
+  if (await handleSessionClick(e, state, showToast, render)) return;
   if (await handleErrorClick(e, state, openModal, showToast, render)) return;
+
+  const startSessBtn = e.target.closest('[data-start-session]');
+  if (startSessBtn) {
+    return showStartSessionModal(startSessBtn.dataset.startSession, openModal, showToast);
+  }
+
+  const delSessBtn = e.target.closest('[data-del-session]');
+  if (delSessBtn) {
+    if (confirm('Delete this logged session?')) {
+      await deleteOne('sessions', delSessBtn.dataset.delSession);
+      showToast('Session deleted');
+      render();
+    }
+    return;
+  }
 
   const catBtn = e.target.closest('[data-syl-cat]');
   if (catBtn) {
@@ -455,6 +495,8 @@ dom.elMain.addEventListener('click', async (e) => {
 });
 
 dom.elMain.addEventListener('change', async (e) => {
+  if (handleSessionChange(e, state)) return;
+
   if (e.target.id === 'err-subject-filter') {
     state.errorSubjectFilter = e.target.value;
     return render();
@@ -545,4 +587,4 @@ async function boot() {
 }
 
 boot();
-    
+      
