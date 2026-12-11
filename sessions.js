@@ -238,8 +238,7 @@ function durationFieldLabel(pillarKey) {
     return 'Strict Struggle Floor (Locked Until Zero)';
   }
   return 'Session Timer Mode';
-}
-
+                       }
 export async function showStartSessionModal(topicId, openModal, showToast) {
   const topic = await getOne('topics', topicId);
   if (!topic) return;
@@ -466,7 +465,8 @@ export function renderTopicSessionsBlock(sessions) {
 
   html += `</div>`;
   return html;
-      }
+}
+
 export function stopSessionTicker() {
   if (tickTimer) {
     clearInterval(tickTimer);
@@ -628,7 +628,6 @@ export function startSessionTicker(state) {
   updateSessionClockUI(state);
   tickTimer = setInterval(() => updateSessionClockUI(state), 500);
 }
-
 export async function showSessionTopicErrorsModal(state, openModal) {
   const sess = state.activeSession;
   if (!sess) return;
@@ -977,4 +976,10 @@ export async function handleSessionClick(e, state, showToast, render) {
 
     stopSessionTicker();
     state.activeSession = null;
-    showToa
+    showToast(`Session logged (${formatClock(elapsed)})${extraMsg}`);
+    render();
+    return true;
+  }
+
+  return false;
+      }
