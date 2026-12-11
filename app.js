@@ -536,13 +536,25 @@ dom.elMain.addEventListener('change', async (e) => {
       }
     }
 
-    topic.checks = topic.checks || {};
+        topic.checks = topic.checks || {};
+    topic.checkDates = topic.checkDates || {};
     topic.checks[taskId] = e.target.checked;
+    if (e.target.checked) {
+      topic.checkDates[taskId] = Date.now();
+    } else {
+      delete topic.checkDates[taskId];
+    }
 
     const after = getTopicEvaluation(topic, subject.mode, activeErrCount);
     if (!after.isCustom && after.clearedCore && !topic.coreClearedAt) {
       topic.coreClearedAt = Date.now();
     }
+    if (after.mastered && !topic.masteredAt) {
+      topic.masteredAt = Date.now();
+    } else if (!after.mastered && topic.masteredAt) {
+      topic.masteredAt = null;
+    }
+    
     await putOne('topics', topic);
 
     if (after.isCustom) {
