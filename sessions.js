@@ -1,5 +1,6 @@
 import { getOne, getByIndex, putOne, uid } from './db.js';
 import { PILLAR_TEMPLATES, getPillar4LockInfo, getTopicEvaluation } from './pillars.js';
+import { getErrorCooldown, applyErrorAction } from './errors.js';
 
 const GOAL_PLACEHOLDERS = {
   conceptual: 'e.g., Solve 4 friction problems cold without peeking',
@@ -238,8 +239,8 @@ function durationFieldLabel(pillarKey) {
     return 'Strict Struggle Floor (Locked Until Zero)';
   }
   return 'Session Timer Mode';
-                       }
-export async function showStartSessionModal(topicId, openModal, showToast) {
+}
+  export async function showStartSessionModal(topicId, openModal, showToast) {
   const topic = await getOne('topics', topicId);
   if (!topic) return;
   const [subject, chapter, topicErrors] = await Promise.all([
@@ -627,7 +628,27 @@ export function startSessionTicker(state) {
   acquireWakeLock(state.activeSession);
   updateSessionClockUI(state);
   tickTimer = setInterval(() => updateSessionClockUI(state), 500);
+  }
+      function syncChecklistOutcomeUI(sess) {
+  const card = document.getElementById('sess-checklist-card');
+  if (!card) return;
+  const isStuck = sess.outcome === 'stuck';
+  card.classList.toggle('checklist-locked', isStuck);
+
+  const badge = document.getElementById('sess-checklist-badge');
+  if (badge) {
+    badge.textContent = isStuck ? 'PAUSED · STUCK' : (sess.pillarKey === 'custom' ? 'LIST' : sess.pillarKey.toUpperCase());
+    badge.className = isStuck ? 'badge badge-danger' : 'badge';
+  }
+
+  const msg = document.getElementById('sess-checklist-stuck-msg');
+  if (msg) msg.classList.toggle('hidden', !isStuck);
+
+  card.querySelectorAll('[data-sess-stage-task]').forEach((cb) => {
+    cb.disabled = isStuck;
+  });
 }
+
 export async function showSessionTopicErrorsModal(state, openModal) {
   const sess = state.activeSession;
   if (!sess) return;
@@ -637,6 +658,9 @@ export async function showSessionTopicErrorsModal(state, openModal) {
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const floorLocked = isSessionNotesLocked(sess);
 
+  const errBtn = document.getElementById('btn-sess-errors');
+  if (errBtn) errBtn.textContent = `Topic Errors (${activeErrs.length})`;
+
   let html = `
     <div class="modal-timer-bar">
       <span id="sess-modal-clock-status" class="modal-timer-label">SESSION ACTIVE</span>
@@ -645,10 +669,12 @@ export async function showSessionTopicErrorsModal(state, openModal) {
   `;
 
   if (activeErrs.length === 0) {
-    html += `<div class="picker-empty">No active errors logged on ${esc(sess.topicName)}.</div>`;
+    html += `<div class="picker-empty">No active errors remaining on ${esc(sess.topicName)}.</div>`;
   } else {
     html += `<div class="card-list">`;
     for (const err of activeErrs) {
+      const cd = getErrorCooldown(err);
+      const cleanLabel = (err.cleanSolves || 0) === 1 ? 'Solved Clean (2/2)' : 'Solved Clean (1/2)';
       html += `
         <div class="card">
           <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
@@ -668,6 +694,19 @@ export async function showSessionTopicErrorsModal(state, openModal) {
             </div>
           ` : ''}
           ${err.imageData ? `<img class="err-thumb" src="${err.imageData}" alt="Attached work" data-toggle-thumb="1" />` : ''}
+
+          <div class="err-actions-row">
+            ${cd.locked
+              ? `<button type="button" class="btn btn-locked" data-locked-msg="${esc(cd.reason)}">${esc(cd.label)}</button>`
+              : `<button type="button" class="btn btn-primary" data-sess-err-clean="${esc(err.id)}">${cleanLabel}</button>`
+            }
+            <button type="button" class="btn btn-danger" data-sess-err-relapse="${esc(err.id)}">Missed Again</button>
+          </div>
+          ${(err.cleanSolves || 0) > 0 ? `
+            <div style="margin-top:8px; display:flex; justify-content:flex-end;">
+              <button type="button" class="btn-ghost-sm" data-sess-err-undo="${esc(err.id)}">Undo 1/2 Solve</button>
+            </div>
+          ` : ''}
         </div>
       `;
     }
@@ -676,6 +715,42 @@ export async function showSessionTopicErrorsModal(state, openModal) {
 
   openModal(`${sess.topicName} · Active Errors (${activeErrs.length})`, html);
   updateSessionClockUI(state);
+}
+
+export async function handleSessionModalClick(e, state, openModal, showToast) {
+  const lockedEl = e.target.closest('[data-locked-msg]');
+  if (lockedEl) {
+    showToast(lockedEl.dataset.lockedMsg);
+    return true;
+  }
+
+  const cleanBtn = e.target.closest('[data-sess-err-clean]');
+  if (cleanBtn && state.activeSession) {
+    if (await applyErrorAction(cleanBtn.dataset.sessErrClean, 'clean', showToast)) {
+      await showSessionTopicErrorsModal(state, openModal);
+    }
+    return true;
+  }
+
+  const relapseBtn = e.target.closest('[data-sess-err-relapse]');
+  if (relapseBtn && state.activeSession) {
+    if (confirm('Log a relapse and reset clean solves to 0/2?')) {
+      if (await applyErrorAction(relapseBtn.dataset.sessErrRelapse, 'relapse', showToast)) {
+        await showSessionTopicErrorsModal(state, openModal);
+      }
+    }
+    return true;
+  }
+
+  const undoBtn = e.target.closest('[data-sess-err-undo]');
+  if (undoBtn && state.activeSession) {
+    if (await applyErrorAction(undoBtn.dataset.sessErrUndo, 'undo', showToast)) {
+      await showSessionTopicErrorsModal(state, openModal);
+    }
+    return true;
+  }
+
+  return false;
 }
 
 export async function renderSessionRunner(state, dom) {
@@ -694,6 +769,7 @@ export async function renderSessionRunner(state, dom) {
 
   const hasBar = sess.floorSec > 0 || sess.targetSec > 0;
   const isExpression = sess.mode === 'expression';
+  const isStuck = sess.outcome === 'stuck';
   const notesLocked = isSessionNotesLocked(sess);
   const notePlaceholder = (sess.pillarKey === 'p3' || sess.pillarKey === 'p5')
     ? 'Log exact dead-end vs. breakthrough insight from this session'
@@ -707,10 +783,13 @@ export async function renderSessionRunner(state, dom) {
   let checklistHtml = '';
   if (sess.stageTasks && sess.stageTasks.length > 0) {
     checklistHtml = `
-      <div class="card" style="margin-top:12px;">
+      <div id="sess-checklist-card" class="card ${isStuck ? 'checklist-locked' : ''}" style="margin-top:12px;">
         <div class="card-top" style="margin-bottom:6px;">
           <div class="err-label" style="margin:0;">Stage Checklist (Auto-Saves on Complete)</div>
-          <span class="badge">${esc(sess.pillarKey === 'custom' ? 'LIST' : sess.pillarKey.toUpperCase())}</span>
+          <span id="sess-checklist-badge" class="badge ${isStuck ? 'badge-danger' : ''}">${isStuck ? 'PAUSED · STUCK' : esc(sess.pillarKey === 'custom' ? 'LIST' : sess.pillarKey.toUpperCase())}</span>
+        </div>
+        <div id="sess-checklist-stuck-msg" class="lock-notice ${isStuck ? '' : 'hidden'}" style="margin-bottom:8px;">
+          Outcome is Stuck — checklist items will not auto-commit. Switch to Clean Execution or Breakthrough to tick off finished tasks.
         </div>
         ${sess.stageTasks.map((t) => {
           const checked = !!sess.stagedChecks[t.id];
@@ -727,7 +806,7 @@ export async function renderSessionRunner(state, dom) {
           }
           return `
             <label class="task-row ${checked ? 'checked' : ''}">
-              <input type="checkbox" data-sess-stage-task="${esc(t.id)}" ${checked ? 'checked' : ''} />
+              <input type="checkbox" data-sess-stage-task="${esc(t.id)}" ${checked ? 'checked' : ''} ${isStuck ? 'disabled' : ''} />
               <div class="task-body">
                 <span class="task-text">${esc(t.label)}</span>
               </div>
@@ -763,7 +842,7 @@ export async function renderSessionRunner(state, dom) {
 
       <div class="sess-tools-row">
         <button type="button" id="btn-sess-notes" class="btn" data-sess-open-notes="1">${notesLocked ? 'Notes (Locked)' : 'Note Vault'}</button>
-        <button type="button" class="btn" data-sess-open-errors="1">Topic Errors (${activeErrCount})</button>
+        <button type="button" id="btn-sess-errors" class="btn" data-sess-open-errors="1">Topic Errors (${activeErrCount})</button>
       </div>
     </div>
 
@@ -822,9 +901,14 @@ export function handleSessionChange(e, state) {
   if (!sess) return false;
   if (e.target.id === 'sess-outcome') {
     sess.outcome = e.target.value;
+    syncChecklistOutcomeUI(sess);
     return true;
   }
   if (e.target.matches('[data-sess-stage-task]')) {
+    if (sess.outcome === 'stuck') {
+      e.target.checked = !!sess.stagedChecks[e.target.dataset.sessStageTask];
+      return true;
+    }
     const taskId = e.target.dataset.sessStageTask;
     const taskMeta = (sess.stageTasks || []).find((t) => t.id === taskId);
     if (!e.target.checked && sess.pillarKey === 'p4' && taskMeta?.initiallyChecked) {
@@ -908,49 +992,52 @@ export async function handleSessionClick(e, state, showToast, render) {
       return true;
     }
 
-    const [topic, subject, topicErrors] = await Promise.all([
-      getOne('topics', sess.topicId),
-      getOne('subjects', sess.subjectId),
-      getByIndex('errors', 'by_topic', sess.topicId)
-    ]);
-
     let extraMsg = '';
-    if (topic && subject && sess.stageTasks?.length) {
-      const activeErrCount = topicErrors.filter((x) => !x.archived).length;
-      const before = getTopicEvaluation(topic, subject.mode, activeErrCount);
-      topic.checks = topic.checks || {};
-      topic.checkDates = topic.checkDates || {};
-      const now = Date.now();
-      let changed = false;
+    if (sess.outcome === 'stuck') {
+      extraMsg = ' · Stuck (checklist not auto-ticked)';
+    } else if (sess.stageTasks?.length) {
+      const [topic, subject, topicErrors] = await Promise.all([
+        getOne('topics', sess.topicId),
+        getOne('subjects', sess.subjectId),
+        getByIndex('errors', 'by_topic', sess.topicId)
+      ]);
+      if (topic && subject) {
+        const activeErrCount = topicErrors.filter((x) => !x.archived).length;
+        const before = getTopicEvaluation(topic, subject.mode, activeErrCount);
+        topic.checks = topic.checks || {};
+        topic.checkDates = topic.checkDates || {};
+        const now = Date.now();
+        let changed = false;
 
-      for (const t of sess.stageTasks) {
-        if (t.locked) continue;
-        const nextVal = !!sess.stagedChecks[t.id];
-        const prevVal = !!topic.checks[t.id];
-        if (nextVal !== prevVal) {
-          topic.checks[t.id] = nextVal;
-          if (nextVal) topic.checkDates[t.id] = now;
-          else delete topic.checkDates[t.id];
-          changed = true;
+        for (const t of sess.stageTasks) {
+          if (t.locked) continue;
+          const nextVal = !!sess.stagedChecks[t.id];
+          const prevVal = !!topic.checks[t.id];
+          if (nextVal !== prevVal) {
+            topic.checks[t.id] = nextVal;
+            if (nextVal) topic.checkDates[t.id] = now;
+            else delete topic.checkDates[t.id];
+            changed = true;
+          }
         }
-      }
 
-      if (changed) {
-        const after = getTopicEvaluation(topic, subject.mode, activeErrCount);
-        if (!after.isCustom && after.clearedCore && !topic.coreClearedAt) {
-          topic.coreClearedAt = now;
-        }
-        if (after.mastered && !topic.masteredAt) {
-          topic.masteredAt = now;
-        } else if (!after.mastered && topic.masteredAt) {
-          topic.masteredAt = null;
-        }
-        await putOne('topics', topic);
+        if (changed) {
+          const after = getTopicEvaluation(topic, subject.mode, activeErrCount);
+          if (!after.isCustom && after.clearedCore && !topic.coreClearedAt) {
+            topic.coreClearedAt = now;
+          }
+          if (after.mastered && !topic.masteredAt) {
+            topic.masteredAt = now;
+          } else if (!after.mastered && topic.masteredAt) {
+            topic.masteredAt = null;
+          }
+          await putOne('topics', topic);
 
-        if (!after.isCustom && !before.p5Unlocked && after.p5Unlocked) {
-          extraMsg = ' · P5 unlocked & P4 timers started';
-        } else if (!before.mastered && after.mastered) {
-          extraMsg = ' · Topic mastered';
+          if (!after.isCustom && !before.p5Unlocked && after.p5Unlocked) {
+            extraMsg = ' · P5 unlocked & P4 timers started';
+          } else if (!before.mastered && after.mastered) {
+            extraMsg = ' · Topic mastered';
+          }
         }
       }
     }
@@ -982,4 +1069,4 @@ export async function handleSessionClick(e, state, showToast, render) {
   }
 
   return false;
-      }
+  }
