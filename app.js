@@ -21,6 +21,7 @@ import {
   showAddErrorModal,
   handleErrorModalChange,
   handleErrorModalInput,
+  handleErrorModalClick,
   handleErrorSubmit,
   handleErrorClick
 } from './errors.js';
@@ -31,6 +32,7 @@ import {
   handleSessionClick,
   handleSessionInput,
   handleSessionChange,
+  handleSessionModalClick,
   showSessionTopicErrorsModal,
   isSessionNotesLocked,
   updateSessionClockUI
@@ -39,6 +41,7 @@ import {
   showTopicNotesModal,
   showChapterSheetModal,
   handleNotesModalClick,
+  handleNotesModalChange,
   handleNotesModalSubmit
 } from './notes.js';
 
@@ -220,6 +223,8 @@ elModalOverlay.addEventListener('click', (e) => {
 
 elModalBody.addEventListener('click', async (e) => {
   if (await handleNotesModalClick(e, state, openModal, () => updateSessionClockUI(state))) return;
+  if (await handleSessionModalClick(e, state, openModal, showToast)) return;
+  if (handleErrorModalClick(e)) return;
 
   const revealBtn = e.target.closest('[data-reveal-fix]');
   if (revealBtn) {
@@ -259,13 +264,14 @@ elModalBody.addEventListener('click', async (e) => {
   }
 });
 
-elModalBody.addEventListener('change', (e) => {
+elModalBody.addEventListener('change', async (e) => {
   if (e.target.id === 'sub-mode') {
     const hint = document.getElementById('mode-hint');
     if (hint) hint.textContent = MODE_META[e.target.value]?.hint || '';
   }
-  handleErrorModalChange(e);
+  await handleErrorModalChange(e, showToast);
   handleSessionModalChange(e);
+  await handleNotesModalChange(e, showToast);
 });
 
 elModalBody.addEventListener('input', (e) => {
@@ -663,4 +669,4 @@ async function boot() {
 }
 
 boot();
-      
+        
