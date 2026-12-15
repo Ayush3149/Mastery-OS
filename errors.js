@@ -1,39 +1,41 @@
 import { getAll, getOne, putOne, deleteOne, uid } from './db.js';
 
-const LOCK_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-const TAG_SETS = {
-  stem: [
-    { value: 'P1', label: 'P1 - Concept / Architecture Gap' },
-    { value: 'P2', label: 'P2 - Missed Boundary / Exception' },
-    { value: 'P3', label: 'P3 - Fooled by Surface Disguise' }
-  ],
-  expression: [
-    { value: 'Format', label: 'Format - Structure / Word Limit' },
-    { value: 'Evidence', label: 'Evidence - Weak Logic / Text' },
-    { value: 'Filler', label: 'Filler - Own-Goal / Fluff / Grammar' }
-  ]
-};
+const ERROR_TAGS = [
+  'Conceptual Gap',
+  'Boundary / Condition',
+  'Misread / Trap',
+  'Calculation / Slip',
+  'Recall Lapse',
+  'Expression / Tone'
+];
 
-const PLACEHOLDERS = {
+const MODE_PLACEHOLDERS = {
   conceptual: {
-    trap: 'e.g., Applied formula outside its validity condition',
-    question: 'e.g., NCERT Ex 5.3 Q12 / PYQ',
-    fix: 'Exact invariant rule or condition check to apply first'
+    trap: 'e.g., Applied conservation of mechanical energy despite kinetic friction',
+    question: 'e.g., HCV Ch.8 Q14 — block sliding down rough incline',
+    fix: 'e.g., Always check for non-conservative work before writing Ki + Ui = Kf + Uf'
   },
   memory: {
-    trap: 'e.g., Reversed periodic or system exception order',
-    question: 'e.g., NCERT Table / Ch.3 Drill',
-    fix: 'Causal link or contrast anchor to lock this exception'
+    trap: 'e.g., Mixed up acidic vs. neutral KMnO4 reduction product',
+    question: 'e.g., NCERT d-block oxidation table',
+    fix: 'e.g., Acidic -> Mn2+ (5e-), Neutral -> MnO2 (3e-), Alkaline -> MnO4 2- (1e-)'
   },
   expression: {
-    trap: 'e.g., Conceded opponent premise or blew 150-word cap',
-    question: 'e.g., Debate on AI Regulation / Unseen Passage',
-    fix: 'Exact structural pivot or tighter phrasing rule'
+    trap: 'e.g., Conceded opponent premise in paragraph 2 and exceeded 150 words',
+    question: 'e.g., Timed debate draft — AI regulation',
+    fix: 'e.g., Pivot directly to structural counter-claim; cut generic opening filler'
+  },
+  custom: {
+    trap: 'e.g., Confused И and Й pronunciation while reading fast',
+    question: 'e.g., Cyrillic reading drill #3',
+    fix: 'e.g., Й is always a short glide attached to the preceding vowel'
   }
 };
 
-let modalCache = { subjects: [], chapters: [], topics: [], selectedTopicId: '' };
+let pickerCache = { subjects: [], chapters: [], topics: [] };
+let pendingErrorPhoto = '';
 
 function esc(str = '') {
   return String(str)
@@ -44,62 +46,29 @@ function esc(str = '') {
     .replaceAll("'", '&#39;');
 }
 
-function localToday() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function tagsForMode(mode) {
-  return mode === 'expression' ? TAG_SETS.expression : TAG_SETS.stem;
-}
-
-function placeholdersForMode(mode) {
-  return PLACEHOLDERS[mode] || PLACEHOLDERS.conceptual;
-}
-
-function tagClass(tag) {
-  if (tag === 'P1' || tag === 'Format') return 'tag-p1';
-  if (tag === 'P2' || tag === 'Evidence') return 'tag-p2';
-  return 'tag-p3';
-}
-
-function getRemainingLockMs(err) {
-  if (err.archived || (err.cleanSolves || 0) !== 1) return 0;
-  if (typeof err.lastSolvedAt === 'number') {
-    return Math.max(0, (err.lastSolvedAt + LOCK_MS) - Date.now());
-  }
-  if (err.lastSolvedDate === localToday()) {
-    const now = new Date();
-    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
-    return Math.max(0, nextMidnight - Date.now());
-  }
-  return 0;
-}
-
-function formatRemaining(ms) {
-  const totalMin = Math.ceil(ms / 60000);
-  if (totalMin <= 1) return '1m';
-  const h = Math.floor(totalMin / 60);
-  const m = totalMin % 60;
-  if (h === 0) return `${m}m`;
-  return `${h}h ${String(m).padStart(2, '0')}m`;
-}
-
-function compressImage(file) {
+export function compressImageFile(file, maxDim = 1080, quality = 0.72) {
   return new Promise((resolve, reject) => {
+    if (!file || !file.type.startsWith('image/')) {
+      return reject(new Error('Please choose a valid image file.'));
+    }
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read image'));
+    reader.onerror = () => reject(new Error('Failed to read image.'));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onerror = () => reject(new Error('Failed to decode image.'));
       img.onload = () => {
-        const maxW = 900;
-        const scale = img.width > maxW ? maxW / img.width : 1;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.72));
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.src = reader.result;
     };
@@ -107,488 +76,530 @@ function compressImage(file) {
   });
 }
 
+export function getErrorCooldown(err) {
+  if (!err || err.archived || (err.cleanSolves || 0) !== 1) {
+    return { locked: false, label: '', reason: '' };
+  }
+  const lastTs = err.lastCleanAt || err.lastSolvedAt || 0;
+  if (!lastTs) return { locked: false, label: '', reason: '' };
+  const remMs = (lastTs + DAY_MS) - Date.now();
+  if (remMs <= 0) return { locked: false, label: '', reason: '' };
+  const hrs = Math.floor(remMs / 3600000);
+  const mins = Math.max(1, Math.ceil((remMs % 3600000) / 60000));
+  const timeStr = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+  return {
+    locked: true,
+    label: `Wait ${timeStr} (24h Lock)`,
+    reason: `24-hour cold-solve lock: wait ${timeStr} before the 2nd clean solve.`
+  };
+}
+
+export async function applyErrorAction(errId, action, showToast) {
+  const err = await getOne('errors', errId);
+  if (!err) return false;
+
+  if (action === 'clean') {
+    const cd = getErrorCooldown(err);
+    if (cd.locked) {
+      if (showToast) showToast(cd.reason);
+      return false;
+    }
+    const next = (err.cleanSolves || 0) + 1;
+    const now = Date.now();
+    err.lastCleanAt = now;
+    err.lastSolvedAt = now;
+    if (next >= 2) {
+      err.cleanSolves = 2;
+      err.archived = true;
+      err.retiredAt = now;
+      if (showToast) showToast('Error retired (2/2 cold solves).');
+    } else {
+      err.cleanSolves = 1;
+      if (showToast) showToast('1/2 clean solve logged. 2nd solve unlocks in 24h.');
+    }
+    await putOne('errors', err);
+    return true;
+  }
+
+  if (action === 'relapse') {
+    err.relapseCount = (err.relapseCount || 0) + 1;
+    err.cleanSolves = 0;
+    err.archived = false;
+    err.lastCleanAt = null;
+    err.lastSolvedAt = null;
+    err.retiredAt = null;
+    await putOne('errors', err);
+    if (showToast) showToast('Relapse logged — clean counter reset to 0/2.');
+    return true;
+  }
+
+  if (action === 'undo') {
+    if (err.archived) {
+      err.archived = false;
+      err.cleanSolves = 1;
+      err.retiredAt = null;
+      await putOne('errors', err);
+      if (showToast) showToast('Undid retirement — returned to 1/2 clean.');
+      return true;
+    }
+    if ((err.cleanSolves || 0) > 0) {
+      err.cleanSolves = Math.max(0, (err.cleanSolves || 0) - 1);
+      err.lastCleanAt = null;
+      err.lastSolvedAt = null;
+      await putOne('errors', err);
+      if (showToast) showToast('Undid clean solve.');
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function getTopGap(activeErrors) {
+  if (!activeErrors.length) return 'None';
+  const counts = {};
+  for (const e of activeErrors) {
+    const k = e.tag || 'Conceptual Gap';
+    counts[k] = (counts[k] || 0) + 1;
+  }
+  const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  return best ? best[0].split(' / ')[0] : 'None';
+}
+
 export async function renderErrorsView(state, dom) {
+  const [subjects, chapters, topics, errors] = await Promise.all([
+    getAll('subjects'),
+    getAll('chapters'),
+    getAll('topics'),
+    getAll('errors')
+  ]);
+
+  const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
+  const chMap = Object.fromEntries(chapters.map((c) => [c.id, c]));
+  const topMap = Object.fromEntries(topics.map((t) => [t.id, t]));
+
+  const subFilter = state.errorSubjectFilter || 'all';
+  const scoped = subFilter === 'all' ? errors : errors.filter((e) => e.subjectId === subFilter);
+
+  const activeList = scoped.filter((e) => !e.archived);
+  const recurringList = activeList.filter((e) => (e.relapseCount || 0) > 0);
+  const retiredList = scoped.filter((e) => e.archived);
+
+  const tabFilter = state.errorFilter || 'active';
+  const list = (tabFilter === 'retired'
+    ? retiredList
+    : tabFilter === 'recurring'
+      ? recurringList
+      : activeList
+  ).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
   dom.elBack.classList.add('hidden');
-  dom.elTitle.textContent = 'Diagnostic Error Log';
+  dom.elTitle.textContent = 'Error Log';
+  dom.elSub.textContent = `${activeList.length} active · ${retiredList.length} retired`;
   dom.elAction.textContent = '+ Error';
   dom.elAction.classList.remove('hidden');
   dom.elAction.dataset.action = 'add-error';
 
-  const [errors, subjects, topics] = await Promise.all([
-    getAll('errors'),
-    getAll('subjects'),
-    getAll('topics')
-  ]);
-
-  const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
-  const topMap = Object.fromEntries(topics.map((t) => [t.id, t]));
-
-  if (state.errorSubjectFilter !== 'all' && !subMap[state.errorSubjectFilter]) {
-    state.errorSubjectFilter = 'all';
-  }
-
-  const scoped = state.errorSubjectFilter === 'all'
-    ? errors
-    : errors.filter((e) => e.subjectId === state.errorSubjectFilter);
-
-  const activeList = scoped.filter((e) => !e.archived);
-  const recurringList = scoped.filter((e) => (e.relapseCount || 0) >= 1);
-  const retiredList = scoped.filter((e) => e.archived);
-
-  const counts = {};
-  for (const e of activeList) counts[e.tag] = (counts[e.tag] || 0) + 1;
-  const mainGap = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'None';
-
-  const scopeName = state.errorSubjectFilter === 'all'
-    ? 'All Subjects'
-    : (subMap[state.errorSubjectFilter]?.name || 'Subject');
-  dom.elSub.textContent = `${scopeName} · ${activeList.length} active · ${retiredList.length} retired`;
-
-  let list = activeList;
-  if (state.errorFilter === 'recurring') {
-    list = [...recurringList].sort((a, b) => (b.relapseCount || 0) - (a.relapseCount || 0) || (b.createdAt || 0) - (a.createdAt || 0));
-  } else if (state.errorFilter === 'archived') {
-    list = [...retiredList].sort((a, b) => (b.lastSolvedAt || b.createdAt || 0) - (a.lastSolvedAt || a.createdAt || 0));
-  } else {
-    list = [...activeList].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  }
-
   let html = `
     <div class="stats-strip">
-      <div class="stat-box"><div class="stat-value">${activeList.length}</div><div class="stat-label">Active</div></div>
-      <div class="stat-box"><div class="stat-value">${retiredList.length}</div><div class="stat-label">Retired 2/2</div></div>
-      <div class="stat-box"><div class="stat-value">${esc(mainGap)}</div><div class="stat-label">Main Gap</div></div>
+      <div class="stat-box">
+        <div class="stat-value">${activeList.length}</div>
+        <div class="stat-label">Active Traps</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-value">${retiredList.length}</div>
+        <div class="stat-label">Retired (2/2)</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-value" style="font-size:0.92rem; line-height:1.25;">${esc(getTopGap(activeList))}</div>
+        <div class="stat-label">Main Gap</div>
+      </div>
     </div>
 
-    <div class="pill-row-3">
-      <button class="filter-pill ${state.errorFilter === 'active' ? 'active' : ''}" data-err-filter="active">Active (${activeList.length})</button>
-      <button class="filter-pill ${state.errorFilter === 'recurring' ? 'active' : ''}" data-err-filter="recurring">Recurring (${recurringList.length})</button>
-      <button class="filter-pill ${state.errorFilter === 'archived' ? 'active' : ''}" data-err-filter="archived">Retired (${retiredList.length})</button>
+    <div class="field" style="margin-bottom:10px;">
+      <select id="err-subject-filter" class="select">
+        <option value="all" ${subFilter === 'all' ? 'selected' : ''}>All Subjects (${errors.filter((e) => !e.archived).length} active)</option>
+        ${subjects.map((s) => {
+          const cnt = errors.filter((e) => !e.archived && e.subjectId === s.id).length;
+          return `<option value="${esc(s.id)}" ${subFilter === s.id ? 'selected' : ''}>${esc(s.name)} (${cnt} active)</option>`;
+        }).join('')}
+      </select>
+    </div>
+
+    <div class="pill-row">
+      <button type="button" class="filter-pill ${tabFilter === 'active' ? 'active' : ''}" data-err-filter="active">Active (${activeList.length})</button>
+      <button type="button" class="filter-pill ${tabFilter === 'recurring' ? 'active' : ''}" data-err-filter="recurring">Recurring (${recurringList.length})</button>
+      <button type="button" class="filter-pill ${tabFilter === 'retired' ? 'active' : ''}" data-err-filter="retired">Retired (${retiredList.length})</button>
     </div>
   `;
 
-  if (subjects.length > 1) {
-    html += `
-      <div class="field" style="margin-bottom:14px;">
-        <select id="err-subject-filter" class="select">
-          <option value="all" ${state.errorSubjectFilter === 'all' ? 'selected' : ''}>All Subjects</option>
-          ${subjects.map((s) => `<option value="${esc(s.id)}" ${state.errorSubjectFilter === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
-        </select>
-      </div>
-    `;
-  }
-
   if (list.length === 0) {
-    const emptyTitle = state.errorFilter === 'archived'
-      ? 'No Retired Errors Yet'
-      : state.errorFilter === 'recurring'
-        ? 'No Recurring Relapses'
-        : 'No Active Errors';
-    const emptyDesc = state.errorFilter === 'archived'
-      ? 'Mistakes retire here only after two clean cold solves separated by 24 hours.'
-      : state.errorFilter === 'recurring'
-        ? 'Errors you miss again during re-testing are tracked here, ranked by relapse count.'
-        : 'Log mistakes from Pillar 2–5 practice with the exact trap that fooled you.';
-
-    html += `
-      <div class="empty-state">
-        <h2>${emptyTitle}</h2>
-        <p>${emptyDesc}</p>
-        ${state.errorFilter === 'active' ? '<button class="btn btn-primary" data-err-open-add="1">+ Log Error</button>' : ''}
-      </div>
-    `;
-  } else {
-    html += `<div class="card-list">`;
-    for (const err of list) {
-      const subName = subMap[err.subjectId]?.name || 'Subject';
-      const topName = topMap[err.topicId]?.name || 'Topic';
-      const solves = err.cleanSolves || 0;
-      const relapses = err.relapseCount || 0;
-      const remMs = getRemainingLockMs(err);
-      const isLocked = remMs > 0;
-
-      html += `
-        <div class="card">
-          <div class="card-top">
-            <div style="min-width:0;">
-              <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
-                <span class="badge ${tagClass(err.tag)}">${esc(err.tag)}</span>
-                <span class="badge ${err.archived ? 'badge-success' : 'badge-warn'}">${solves}/2 Clean</span>
-                ${relapses > 0 ? `<span class="badge badge-danger">${relapses} Relapse${relapses === 1 ? '' : 's'}</span>` : ''}
-              </div>
-              <p class="card-meta" style="margin:0;">${esc(subName)} · ${esc(topName)}</p>
-            </div>
-            <button class="btn-ghost-sm danger" data-err-delete="${esc(err.id)}">Delete</button>
-          </div>
-
-          <div class="err-block">
-            <div class="err-label">Trap / What Fooled You</div>
-            <div class="err-text">${esc(err.trap)}</div>
-          </div>
-
-          ${err.question ? `<div class="err-block"><div class="err-label">Question / Source</div><div class="err-subtext">${esc(err.question)}</div></div>` : ''}
-          ${err.fix ? `<div class="err-block"><div class="err-label">Breakthrough / Fix</div><div class="err-subtext">${esc(err.fix)}</div></div>` : ''}
-          ${err.imageData ? `<img class="err-thumb" src="${err.imageData}" alt="Attached work" data-err-view-img="${esc(err.id)}" />` : ''}
-
-          <div class="err-actions">
-            ${!err.archived ? `
-              <button class="btn ${isLocked ? 'btn-locked' : 'btn-primary'}" data-err-solve="${esc(err.id)}">
-                ${isLocked ? `LOCKED · ${formatRemaining(remMs)} left (1/2)` : `Solved Cold (${solves}/2 -> ${solves + 1}/2)`}
-              </button>
-              <div class="${solves === 1 ? 'err-action-row' : ''}">
-                ${solves === 1 ? `<button class="btn" data-err-undo="${esc(err.id)}">Undo to 0/2</button>` : ''}
-                <button class="btn btn-danger" data-err-relapse="${esc(err.id)}">Missed Again</button>
-              </div>
-            ` : `
-              <div class="err-action-row">
-                <button class="btn" data-err-undo="${esc(err.id)}">Undo to 1/2</button>
-                <button class="btn btn-danger" data-err-relapse="${esc(err.id)}">Relapsed (0/2)</button>
-              </div>
-            `}
-          </div>
-        </div>
-      `;
-    }
-    html += `</div>`;
-  }
-
-  dom.elMain.innerHTML = html;
-    }
-function buildChapterOptions(subjectId, selectedChapterId = 'all') {
-  const chs = modalCache.chapters
-    .filter((c) => c.subjectId === subjectId)
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  if (chs.length === 0) {
-    return '<option value="all" selected>No chapters yet</option>';
-  }
-
-  return [
-    `<option value="all" ${selectedChapterId === 'all' ? 'selected' : ''}>All Chapters (${chs.length})</option>`,
-    ...chs.map((c) => `<option value="${esc(c.id)}" ${c.id === selectedChapterId ? 'selected' : ''}>${esc(c.name)}</option>`)
-  ].join('');
-}
-
-function getScopedTopics(subjectId, chapterId, query = '') {
-  const chMap = Object.fromEntries(modalCache.chapters.map((c) => [c.id, c]));
-  const q = query.trim().toLowerCase();
-
-  return modalCache.topics
-    .filter((t) => t.subjectId === subjectId)
-    .filter((t) => chapterId === 'all' || t.chapterId === chapterId)
-    .filter((t) => {
-      if (!q) return true;
-      const chName = chMap[t.chapterId]?.name || '';
-      return t.name.toLowerCase().includes(q) || chName.toLowerCase().includes(q);
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function renderTopicPickerUI(subjectId, chapterId, query = '') {
-  const listEl = document.getElementById('err-topic-list');
-  const countEl = document.getElementById('err-topic-count');
-  const hiddenEl = document.getElementById('err-topic');
-  const triggerTextEl = document.getElementById('err-topic-trigger-text');
-  if (!listEl || !hiddenEl || !triggerTextEl) return;
-
-  const chMap = Object.fromEntries(modalCache.chapters.map((c) => [c.id, c]));
-  const allInScope = getScopedTopics(subjectId, chapterId, '');
-  const filtered = query ? getScopedTopics(subjectId, chapterId, query) : allInScope;
-
-  if (countEl) {
-    countEl.textContent = `${filtered.length} topic${filtered.length === 1 ? '' : 's'}`;
-  }
-
-  const chosen = modalCache.topics.find((t) => t.id === modalCache.selectedTopicId);
-  hiddenEl.value = chosen ? chosen.id : '';
-
-  if (chosen) {
-    triggerTextEl.textContent = chosen.name;
-    triggerTextEl.classList.remove('picker-placeholder');
-  } else {
-    triggerTextEl.textContent = allInScope.length === 0
-      ? 'No topics in this selection'
-      : 'Select a topic';
-    triggerTextEl.classList.add('picker-placeholder');
-  }
-
-  if (filtered.length === 0) {
-    const msg = query.trim()
-      ? `No topics matching "${query.trim()}"`
-      : 'No topics here yet — add one in Syllabus.';
-    listEl.innerHTML = `<div class="picker-empty">${esc(msg)}</div>`;
+    const emptyMsg = tabFilter === 'retired'
+      ? 'No errors have hit 2/2 spaced cold solves here yet.'
+      : tabFilter === 'recurring'
+        ? 'No recurring relapses in this view.'
+        : 'No active traps logged here. Tap + Error whenever a problem or draft catches you off guard.';
+    html += `<div class="empty-state"><h2>Nothing Here</h2><p>${esc(emptyMsg)}</p></div>`;
+    dom.elMain.innerHTML = html;
     return;
   }
 
-  listEl.innerHTML = filtered.map((t) => {
-    const isSel = t.id === modalCache.selectedTopicId;
-    const chName = chMap[t.chapterId]?.name || '';
-    return `
-      <button type="button" class="picker-item ${isSel ? 'selected' : ''}" data-pick-topic="${esc(t.id)}">
-        <span class="picker-item-name">${esc(t.name)}</span>
-        ${chapterId === 'all' && chName ? `<span class="picker-item-sub">${esc(chName)}</span>` : ''}
-      </button>
+  html += `<div class="card-list">`;
+  for (const err of list) {
+    const subName = subMap[err.subjectId]?.name || 'Subject';
+    const chName = chMap[err.chapterId]?.name || 'Chapter';
+    const topName = topMap[err.topicId]?.name || 'Topic';
+    const cd = getErrorCooldown(err);
+    const dt = err.createdAt ? new Date(err.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+
+    html += `
+      <div class="card">
+        <div class="card-top">
+          <div>
+            <div class="card-meta" style="margin:0 0 6px;">${esc(subName)} · ${esc(chName)} · <strong>${esc(topName)}</strong>${dt ? ` · ${esc(dt)}` : ''}</div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <span class="badge">${esc(err.tag || 'Conceptual Gap')}</span>
+              <span class="badge ${err.archived ? 'badge-success' : 'badge-warn'}">${err.cleanSolves || 0}/2 Clean</span>
+              ${(err.relapseCount || 0) > 0 ? `<span class="badge badge-danger">${err.relapseCount} Relapse${err.relapseCount === 1 ? '' : 's'}</span>` : ''}
+            </div>
+          </div>
+          <button type="button" class="btn-ghost-sm danger" data-del-error="${esc(err.id)}">Delete</button>
+        </div>
+
+        <div class="err-block">
+          <div class="err-label">Trap / What Fooled You</div>
+          <div class="err-text">${esc(err.trap)}</div>
+        </div>
+        ${err.question ? `<div class="err-block"><div class="err-label">Question / Source</div><div class="err-subtext">${esc(err.question)}</div></div>` : ''}
+        ${err.fix ? `<div class="err-block"><div class="err-label">Breakthrough / Fix</div><div class="err-subtext">${esc(err.fix)}</div></div>` : ''}
+        ${err.imageData ? `<img class="err-thumb" src="${err.imageData}" alt="Error photo" data-toggle-thumb="1" />` : ''}
+
+        <div class="err-actions-row">
+          ${err.archived ? `
+            <button type="button" class="btn" data-err-undo="${esc(err.id)}">Undo Retire (1/2)</button>
+            <button type="button" class="btn btn-danger" data-err-relapse="${esc(err.id)}">Missed Again</button>
+          ` : `
+            ${cd.locked
+              ? `<button type="button" class="btn btn-locked" data-locked-msg="${esc(cd.reason)}">${esc(cd.label)}</button>`
+              : `<button type="button" class="btn btn-primary" data-err-clean="${esc(err.id)}">${(err.cleanSolves || 0) === 1 ? 'Solved Clean (2/2)' : 'Solved Clean (1/2)'}</button>`
+            }
+            <button type="button" class="btn btn-danger" data-err-relapse="${esc(err.id)}">Missed Again</button>
+          `}
+        </div>
+        ${!err.archived && (err.cleanSolves || 0) > 0 ? `
+          <div style="margin-top:8px; display:flex; justify-content:flex-end;">
+            <button type="button" class="btn-ghost-sm" data-err-undo="${esc(err.id)}">Undo 1/2 Solve</button>
+          </div>
+        ` : ''}
+      </div>
     `;
-  }).join('');
-}
-
-function resetPickerSearchUI() {
-  const wrap = document.getElementById('err-topic-search-wrap');
-  const input = document.getElementById('err-topic-search');
-  const toggleBtn = document.getElementById('err-topic-search-toggle');
-  if (wrap) wrap.classList.add('hidden');
-  if (input) input.value = '';
-  if (toggleBtn) toggleBtn.textContent = 'Search';
-}
-
-function syncModalForScope(subjectId, chapterId, preferredTopicId = null) {
-  const sub = modalCache.subjects.find((s) => s.id === subjectId);
-  const mode = sub?.mode || 'conceptual';
-  const tags = tagsForMode(mode);
-  const ph = placeholdersForMode(mode);
-
-  const tagSel = document.getElementById('err-tag');
-  const trapIn = document.getElementById('err-trap');
-  const qIn = document.getElementById('err-question');
-  const fixIn = document.getElementById('err-fix');
-
-  if (tagSel) {
-    tagSel.innerHTML = tags.map((tg) => `<option value="${esc(tg.value)}">${esc(tg.label)}</option>`).join('');
   }
-  if (trapIn) trapIn.placeholder = ph.trap;
-  if (qIn) qIn.placeholder = ph.question;
-  if (fixIn) fixIn.placeholder = ph.fix;
+  html += `</div>`;
+  dom.elMain.innerHTML = html;
+    }
+function applyModePlaceholders(subjectId) {
+  const sub = pickerCache.subjects.find((s) => s.id === subjectId);
+  const ph = MODE_PLACEHOLDERS[sub?.mode] || MODE_PLACEHOLDERS.conceptual;
+  const trapEl = document.getElementById('err-trap');
+  const qEl = document.getElementById('err-question');
+  const fixEl = document.getElementById('err-fix');
+  if (trapEl) trapEl.placeholder = ph.trap;
+  if (qEl) qEl.placeholder = ph.question;
+  if (fixEl) fixEl.placeholder = ph.fix;
+}
 
-  const scoped = getScopedTopics(subjectId, chapterId, '');
-  if (preferredTopicId && scoped.some((t) => t.id === preferredTopicId)) {
-    modalCache.selectedTopicId = preferredTopicId;
-  } else if (scoped.length === 1) {
-    modalCache.selectedTopicId = scoped[0].id;
-  } else {
-    modalCache.selectedTopicId = '';
+function populateChapterAndTopicSelects(subjectId, preferredChId = null, preferredTopId = null) {
+  const chSel = document.getElementById('err-ch-sel');
+  const topSel = document.getElementById('err-top-sel');
+  if (!chSel || !topSel) return;
+
+  const chs = pickerCache.chapters.filter((c) => c.subjectId === subjectId);
+  if (!chs.length) {
+    chSel.innerHTML = '<option value="">No chapters in this subject</option>';
+    topSel.innerHTML = '<option value="">No topics available</option>';
+    applyModePlaceholders(subjectId);
+    return;
   }
 
-  resetPickerSearchUI();
-  renderTopicPickerUI(subjectId, chapterId, '');
+  const selChId = chs.some((c) => c.id === preferredChId) ? preferredChId : chs[0].id;
+  chSel.innerHTML = chs.map((c) => `<option value="${esc(c.id)}" ${c.id === selChId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  populateTopicSelect(selChId, preferredTopId);
+  applyModePlaceholders(subjectId);
 }
 
-export async function showAddErrorModal(openModal, showToast, opts = {}) {
+function populateTopicSelect(chapterId, preferredTopId = null) {
+  const topSel = document.getElementById('err-top-sel');
+  if (!topSel) return;
+  const tops = pickerCache.topics.filter((t) => t.chapterId === chapterId);
+  if (!tops.length) {
+    topSel.innerHTML = '<option value="">No topics in this chapter</option>';
+    return;
+  }
+  const selTopId = tops.some((t) => t.id === preferredTopId) ? preferredTopId : tops[0].id;
+  topSel.innerHTML = tops.map((t) => `<option value="${esc(t.id)}" ${t.id === selTopId ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
+}
+
+function renderErrorPhotoPreview() {
+  const box = document.getElementById('err-photo-preview');
+  if (!box) return;
+  if (!pendingErrorPhoto) {
+    box.innerHTML = '';
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  box.innerHTML = `
+    <div class="photo-thumb-wrap">
+      <img class="err-thumb" src="${pendingErrorPhoto}" alt="Selected photo" data-toggle-thumb="1" />
+      <button type="button" class="btn-ghost-sm danger" data-clear-err-photo="1" style="margin-top:6px;">Remove Photo</button>
+    </div>
+  `;
+}
+
+export async function showAddErrorModal(openModal, showToast, preset = {}) {
   const [subjects, chapters, topics] = await Promise.all([
     getAll('subjects'),
     getAll('chapters'),
     getAll('topics')
   ]);
 
-  if (subjects.length === 0) {
-    showToast('Add a subject and topic in Syllabus first');
+  if (!topics.length) {
+    showToast('Add at least one subject, chapter, and topic first.');
     return;
   }
 
-  modalCache = { subjects, chapters, topics, selectedTopicId: '' };
+  pickerCache = { subjects, chapters, topics };
+  pendingErrorPhoto = '';
 
-  const preTopic = opts.topicId ? topics.find((t) => t.id === opts.topicId) : null;
-  const initialSubjectId = preTopic?.subjectId
-    || (opts.subjectId && subjects.some((s) => s.id === opts.subjectId) ? opts.subjectId : null)
-    || subjects[0].id;
-  const initialChapterId = preTopic?.chapterId || 'all';
+  let initSubId = preset.subjectId || null;
+  let initChId = null;
+  let initTopId = preset.topicId || null;
 
-  const initialSub = subjects.find((s) => s.id === initialSubjectId) || subjects[0];
-  const initialMode = initialSub.mode || 'conceptual';
-  const initialTags = tagsForMode(initialMode);
-  const ph = placeholdersForMode(initialMode);
+  if (initTopId) {
+    const t = topics.find((x) => x.id === initTopId);
+    if (t) {
+      initSubId = t.subjectId;
+      initChId = t.chapterId;
+    }
+  }
+  if (!initSubId || !subjects.some((s) => s.id === initSubId)) {
+    const firstTopic = topics[0];
+    initSubId = firstTopic.subjectId;
+    initChId = firstTopic.chapterId;
+    initTopId = firstTopic.id;
+  }
 
   openModal('Log Diagnostic Error', `
     <form id="form-add-error">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <span class="err-label" style="margin:0;">Target Topic</span>
+        <button type="button" class="btn-ghost-sm" data-toggle-err-search="1">Search Topic</button>
+      </div>
+
+      <div id="err-search-wrap" class="field hidden">
+        <input id="err-topic-search" class="input" type="search" placeholder="Type topic or chapter name..." />
+        <div id="err-search-results" class="drill-list" style="margin-top:8px;"></div>
+      </div>
+
       <div class="field">
-        <label for="err-subject">Subject</label>
-        <select id="err-subject" class="select" required>
-          ${subjects.map((s) => `<option value="${esc(s.id)}" ${s.id === initialSubjectId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+        <label for="err-sub-sel">Subject</label>
+        <select id="err-sub-sel" class="select" required>
+          ${subjects.map((s) => `<option value="${esc(s.id)}" ${s.id === initSubId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
         </select>
       </div>
 
       <div class="field">
-        <label for="err-chapter">Chapter</label>
-        <select id="err-chapter" class="select">
-          ${buildChapterOptions(initialSubjectId, initialChapterId)}
+        <label for="err-ch-sel">Chapter</label>
+        <select id="err-ch-sel" class="select" required></select>
+      </div>
+
+      <div class="field">
+        <label for="err-top-sel">Topic</label>
+        <select id="err-top-sel" class="select" required></select>
+      </div>
+
+      <div class="field">
+        <label for="err-tag">Error Category</label>
+        <select id="err-tag" class="select">
+          ${ERROR_TAGS.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}
         </select>
       </div>
 
       <div class="field">
-        <label>Topic</label>
-        <input type="hidden" id="err-topic" value="" />
-        <button type="button" id="err-topic-trigger" class="picker-trigger">
-          <span id="err-topic-trigger-text" class="picker-placeholder">Select a topic</span>
-          <span class="picker-caret">Choose</span>
-        </button>
-        <div id="err-topic-panel" class="picker-panel hidden">
-          <div class="picker-head">
-            <span id="err-topic-count" class="picker-count">0 topics</span>
-            <button type="button" id="err-topic-search-toggle" class="btn-ghost-sm">Search</button>
-          </div>
-          <div id="err-topic-search-wrap" class="picker-search-wrap hidden">
-            <input id="err-topic-search" class="input" type="search" placeholder="Search topics..." />
-          </div>
-          <div id="err-topic-list" class="picker-list"></div>
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="err-tag">Gap Tag</label>
-        <select id="err-tag" class="select" required>
-          ${initialTags.map((tg) => `<option value="${esc(tg.value)}">${esc(tg.label)}</option>`).join('')}
-        </select>
-      </div>
-
-      <div class="field">
-        <label for="err-trap">1-Line Trap / What Fooled You (Required)</label>
-        <input id="err-trap" class="input" type="text" placeholder="${esc(ph.trap)}" required />
+        <label for="err-trap">Trap / What Fooled You *</label>
+        <textarea id="err-trap" class="textarea" rows="2" required></textarea>
       </div>
 
       <div class="field">
         <label for="err-question">Question / Source (Optional)</label>
-        <input id="err-question" class="input" type="text" placeholder="${esc(ph.question)}" />
+        <textarea id="err-question" class="textarea" rows="2"></textarea>
       </div>
 
       <div class="field">
-        <label for="err-fix">Breakthrough / Correct Rule (Optional)</label>
-        <textarea id="err-fix" class="textarea" rows="2" placeholder="${esc(ph.fix)}"></textarea>
+        <label for="err-fix">Breakthrough / Fix (Optional)</label>
+        <textarea id="err-fix" class="textarea" rows="2"></textarea>
       </div>
 
       <div class="field">
-        <label for="err-photo">Whiteboard / Notebook Photo (Optional, Stored Offline)</label>
-        <input id="err-photo" class="input" type="file" accept="image/*" />
+        <label>Attach Work / Question Photo (Optional)</label>
+        <div class="photo-btn-row">
+          <label for="err-photo-cam" class="btn photo-pick-btn">Take Photo</label>
+          <label for="err-photo-gal" class="btn photo-pick-btn">Gallery</label>
+        </div>
+        <input id="err-photo-cam" type="file" accept="image/*" capture="environment" class="hidden" />
+        <input id="err-photo-gal" type="file" accept="image/*" class="hidden" />
+        <div id="err-photo-preview" class="hidden" style="margin-top:8px;"></div>
       </div>
 
-      <button type="submit" class="btn btn-primary">Save to Error Log (0/2)</button>
+      <button type="submit" class="btn btn-primary">Save Error</button>
     </form>
   `);
 
-  syncModalForScope(initialSubjectId, initialChapterId, preTopic?.id || null);
-
-  const form = document.getElementById('form-add-error');
-  if (form) {
-    form.addEventListener('click', (e) => {
-      const panel = document.getElementById('err-topic-panel');
-      const subSel = document.getElementById('err-subject');
-      const chSel = document.getElementById('err-chapter');
-      if (!panel || !subSel || !chSel) return;
-
-      if (e.target.closest('#err-topic-trigger')) {
-        const opening = panel.classList.contains('hidden');
-        panel.classList.toggle('hidden');
-        if (opening) {
-          const q = document.getElementById('err-topic-search')?.value || '';
-          renderTopicPickerUI(subSel.value, chSel.value, q);
-        }
-        return;
-      }
-
-      if (e.target.closest('#err-topic-search-toggle')) {
-        const wrap = document.getElementById('err-topic-search-wrap');
-        const input = document.getElementById('err-topic-search');
-        const btn = document.getElementById('err-topic-search-toggle');
-        if (!wrap || !input || !btn) return;
-        const showing = wrap.classList.contains('hidden');
-        wrap.classList.toggle('hidden');
-        if (showing) {
-          btn.textContent = 'Hide';
-          input.focus();
-        } else {
-          btn.textContent = 'Search';
-          input.value = '';
-          renderTopicPickerUI(subSel.value, chSel.value, '');
-        }
-        return;
-      }
-
-      const pickBtn = e.target.closest('[data-pick-topic]');
-      if (pickBtn) {
-        modalCache.selectedTopicId = pickBtn.dataset.pickTopic;
-        resetPickerSearchUI();
-        panel.classList.add('hidden');
-        renderTopicPickerUI(subSel.value, chSel.value, '');
-      }
-    });
-  }
+  populateChapterAndTopicSelects(initSubId, initChId, initTopId);
 }
 
-export function handleErrorModalChange(e) {
-  const subSel = document.getElementById('err-subject');
-  const chSel = document.getElementById('err-chapter');
-  const panel = document.getElementById('err-topic-panel');
-  if (!subSel || !chSel) return;
-
-  if (e.target.id === 'err-subject') {
-    chSel.innerHTML = buildChapterOptions(subSel.value, 'all');
-    if (panel) panel.classList.add('hidden');
-    syncModalForScope(subSel.value, 'all', null);
-  } else if (e.target.id === 'err-chapter') {
-    if (panel) panel.classList.add('hidden');
-    syncModalForScope(subSel.value, chSel.value, modalCache.selectedTopicId);
+export async function handleErrorModalChange(e, showToast) {
+  if (e.target.id === 'err-sub-sel') {
+    populateChapterAndTopicSelects(e.target.value);
+    return;
+  }
+  if (e.target.id === 'err-ch-sel') {
+    populateTopicSelect(e.target.value);
+    return;
+  }
+  if (e.target.id === 'err-photo-cam' || e.target.id === 'err-photo-gal') {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      pendingErrorPhoto = await compressImageFile(file);
+      renderErrorPhotoPreview();
+    } catch (err) {
+      if (showToast) showToast(err.message || 'Could not attach photo.');
+    }
+    e.target.value = '';
   }
 }
 
 export function handleErrorModalInput(e) {
   if (e.target.id !== 'err-topic-search') return;
-  const subSel = document.getElementById('err-subject');
-  const chSel = document.getElementById('err-chapter');
-  if (!subSel || !chSel) return;
-  renderTopicPickerUI(subSel.value, chSel.value, e.target.value);
+  const q = e.target.value.trim().toLowerCase();
+  const box = document.getElementById('err-search-results');
+  if (!box) return;
+  if (!q) {
+    box.innerHTML = '';
+    return;
+  }
+
+  const subMap = Object.fromEntries(pickerCache.subjects.map((s) => [s.id, s]));
+  const chMap = Object.fromEntries(pickerCache.chapters.map((c) => [c.id, c]));
+
+  const matches = pickerCache.topics.filter((t) => {
+    const hay = `${t.name} ${chMap[t.chapterId]?.name || ''} ${subMap[t.subjectId]?.name || ''}`.toLowerCase();
+    return hay.includes(q);
+  }).slice(0, 8);
+
+  if (!matches.length) {
+    box.innerHTML = '<div class="picker-empty" style="padding:10px;">No matching topics.</div>';
+    return;
+  }
+
+  box.innerHTML = matches.map((t) => `
+    <button type="button" class="drill-item" data-pick-err-topic="${esc(t.id)}">
+      <div style="min-width:0;">
+        <div class="drill-item-title">${esc(t.name)}</div>
+        <div class="drill-item-meta">${esc(subMap[t.subjectId]?.name || '')} · ${esc(chMap[t.chapterId]?.name || '')}</div>
+      </div>
+    </button>
+  `).join('');
+}
+
+export function handleErrorModalClick(e) {
+  if (e.target.closest('[data-toggle-err-search]')) {
+    const wrap = document.getElementById('err-search-wrap');
+    if (wrap) {
+      const opening = wrap.classList.contains('hidden');
+      wrap.classList.toggle('hidden');
+      if (opening) document.getElementById('err-topic-search')?.focus();
+    }
+    return true;
+  }
+
+  const pickBtn = e.target.closest('[data-pick-err-topic]');
+  if (pickBtn) {
+    const top = pickerCache.topics.find((t) => t.id === pickBtn.dataset.pickErrTopic);
+    if (top) {
+      const subSel = document.getElementById('err-sub-sel');
+      if (subSel) subSel.value = top.subjectId;
+      populateChapterAndTopicSelects(top.subjectId, top.chapterId, top.id);
+      const wrap = document.getElementById('err-search-wrap');
+      if (wrap) wrap.classList.add('hidden');
+      const inp = document.getElementById('err-topic-search');
+      if (inp) inp.value = '';
+      const res = document.getElementById('err-search-results');
+      if (res) res.innerHTML = '';
+    }
+    return true;
+  }
+
+  if (e.target.closest('[data-clear-err-photo]')) {
+    pendingErrorPhoto = '';
+    renderErrorPhotoPreview();
+    return true;
+  }
+
+  return false;
 }
 
 export async function handleErrorSubmit(form, closeModal, showToast, render) {
-  const topicId = form.querySelector('#err-topic').value;
-  const tag = form.querySelector('#err-tag').value;
-  const trap = form.querySelector('#err-trap').value.trim();
-  const question = form.querySelector('#err-question').value.trim();
-  const fix = form.querySelector('#err-fix').value.trim();
-  const file = form.querySelector('#err-photo').files?.[0];
+  const subjectId = form.querySelector('#err-sub-sel')?.value;
+  const chapterId = form.querySelector('#err-ch-sel')?.value;
+  const topicId = form.querySelector('#err-top-sel')?.value;
+  const tag = form.querySelector('#err-tag')?.value || 'Conceptual Gap';
+  const trap = form.querySelector('#err-trap')?.value.trim();
+  const question = form.querySelector('#err-question')?.value.trim() || '';
+  const fix = form.querySelector('#err-fix')?.value.trim() || '';
 
-  if (!topicId) {
-    showToast('Tap Topic and choose a topic first');
+  if (!subjectId || !chapterId || !topicId) {
+    showToast('Select a valid subject, chapter, and topic.');
     return;
   }
-  if (!trap) return;
-
-  const topic = await getOne('topics', topicId);
-  if (!topic) return;
-  const subject = await getOne('subjects', topic.subjectId);
-
-  let imageData = null;
-  if (file) {
-    try {
-      imageData = await compressImage(file);
-    } catch {
-      showToast('Photo skipped (invalid image)');
-    }
+  if (!trap) {
+    showToast('Describe what trapped or fooled you.');
+    return;
   }
 
   await putOne('errors', {
     id: uid('err'),
-    subjectId: topic.subjectId,
-    chapterId: topic.chapterId,
-    topicId: topic.id,
-    mode: subject?.mode || 'conceptual',
+    subjectId,
+    chapterId,
+    topicId,
     tag,
     trap,
     question,
     fix,
-    imageData,
+    imageData: pendingErrorPhoto || '',
     cleanSolves: 0,
-    lastSolvedAt: null,
-    prevSolvedAt: null,
     relapseCount: 0,
     archived: false,
-    fsrs: null,
+    lastCleanAt: null,
+    lastSolvedAt: null,
+    retiredAt: null,
     createdAt: Date.now()
   });
 
+  pendingErrorPhoto = '';
   closeModal();
-  showToast('Error logged (0/2)');
+  showToast('Diagnostic error logged');
   render();
 }
 
 export async function handleErrorClick(e, state, openModal, showToast, render) {
+  const thumb = e.target.closest('[data-toggle-thumb]');
+  if (thumb) {
+    thumb.classList.toggle('expanded');
+    return true;
+  }
+
   const filterBtn = e.target.closest('[data-err-filter]');
   if (filterBtn) {
     state.errorFilter = filterBtn.dataset.errFilter;
@@ -596,99 +607,35 @@ export async function handleErrorClick(e, state, openModal, showToast, render) {
     return true;
   }
 
-  if (e.target.closest('[data-err-open-add]')) {
-    const subId = state.errorSubjectFilter !== 'all' ? state.errorSubjectFilter : null;
-    showAddErrorModal(openModal, showToast, { subjectId: subId });
-    return true;
-  }
-
-  const solveBtn = e.target.closest('[data-err-solve]');
-  if (solveBtn) {
-    const err = await getOne('errors', solveBtn.dataset.errSolve);
-    if (!err) return true;
-    const remMs = getRemainingLockMs(err);
-    if (remMs > 0) {
-      showToast(`Locked: ${formatRemaining(remMs)} remaining before 2/2 check.`);
-      return true;
-    }
-    const solves = err.cleanSolves || 0;
-    if (solves === 0) {
-      err.cleanSolves = 1;
-      err.prevSolvedAt = null;
-      err.lastSolvedAt = Date.now();
-      showToast('1/2 logged. Re-test cold after 24h to retire.');
-    } else {
-      err.prevSolvedAt = err.lastSolvedAt || null;
-      err.cleanSolves = 2;
-      err.lastSolvedAt = Date.now();
-      err.archived = true;
-      showToast('Error retired cleanly (2/2).');
-    }
-    await putOne('errors', err);
-    render();
-    return true;
-  }
-
-  const undoBtn = e.target.closest('[data-err-undo]');
-  if (undoBtn) {
-    const err = await getOne('errors', undoBtn.dataset.errUndo);
-    if (!err) return true;
-        const undoMsg = err.archived
-      ? 'Revert this retired error back to 1/2?'
-      : 'Undo 1/2 back to 0/2? This resets your 24-hour timer.';
-    if (!confirm(undoMsg)) return true;
-    if (err.archived) {
-      err.archived = false;
-      err.cleanSolves = 1;
-      err.lastSolvedAt = err.prevSolvedAt || null;
-      err.prevSolvedAt = null;
-      showToast('Reverted to 1/2 (no relapse logged).');
-    } else if ((err.cleanSolves || 0) === 1) {
-      err.cleanSolves = 0;
-      err.lastSolvedAt = null;
-      err.lastSolvedDate = null;
-      showToast('Reverted to 0/2 (no relapse logged).');
-    }
-    await putOne('errors', err);
-    render();
+  const cleanBtn = e.target.closest('[data-err-clean]');
+  if (cleanBtn) {
+    if (await applyErrorAction(cleanBtn.dataset.errClean, 'clean', showToast)) render();
     return true;
   }
 
   const relapseBtn = e.target.closest('[data-err-relapse]');
   if (relapseBtn) {
-    const err = await getOne('errors', relapseBtn.dataset.errRelapse);
-    if (!err) return true;
-    err.cleanSolves = 0;
-    err.lastSolvedAt = null;
-    err.lastSolvedDate = null;
-    err.prevSolvedAt = null;
-    err.archived = false;
-    err.relapseCount = (err.relapseCount || 0) + 1;
-    await putOne('errors', err);
-    showToast(`Relapse logged (${err.relapseCount} total). Reset to 0/2.`);
-    render();
+    if (confirm('Log a relapse and reset clean solves to 0/2?')) {
+      if (await applyErrorAction(relapseBtn.dataset.errRelapse, 'relapse', showToast)) render();
+    }
     return true;
   }
 
-  const delBtn = e.target.closest('[data-err-delete]');
+  const undoBtn = e.target.closest('[data-err-undo]');
+  if (undoBtn) {
+    if (await applyErrorAction(undoBtn.dataset.errUndo, 'undo', showToast)) render();
+    return true;
+  }
+
+  const delBtn = e.target.closest('[data-del-error]');
   if (delBtn) {
-    if (confirm('Delete this error log entry permanently?')) {
-      await deleteOne('errors', delBtn.dataset.errDelete);
+    if (confirm('Delete this error permanently?')) {
+      await deleteOne('errors', delBtn.dataset.delError);
       showToast('Error deleted');
       render();
     }
     return true;
   }
 
-  const imgEl = e.target.closest('[data-err-view-img]');
-  if (imgEl) {
-    const err = await getOne('errors', imgEl.dataset.errViewImg);
-    if (err?.imageData) {
-      openModal('Attached Work', `<img class="modal-img" src="${err.imageData}" alt="Attached work" />`);
-    }
-    return true;
-  }
-
   return false;
-    }
-    
+      }
