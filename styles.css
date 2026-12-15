@@ -1198,4 +1198,53 @@ html, body {
   max-height: none;
   object-fit: contain;
 }
+/* Patch 2D: Camera Pickers, Note Photos & Stuck Outcome Gate */
+.photo-btn-row,
+.err-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.err-actions-row {
+  margin-top: 10px;
+}
+
+.photo-pick-btn {
+  text-align: center;
+  cursor: pointer;
+  margin: 0;
+}
+
+.note-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+.note-photo-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.note-thumb {
+  width: 100%;
+  height: 92px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.note-thumb.expanded {
+  height: auto;
+  max-height: none;
+  object-fit: contain;
+  grid-column: 1 / -1;
+}
+
+.checklist-locked .task-row {
+  opacity: 0.45;
+  pointer-events: none;
+}
 
