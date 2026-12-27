@@ -3,6 +3,8 @@ import { MODE_META, getPillar4LockInfo, getTopicEvaluation } from './pillars.js'
 import { renderErrorsView } from './errors.js';
 import { renderSessionRunner, renderTopicSessionsBlock, stopSessionTicker } from './sessions.js';
 import { renderTopicNotesCard, renderChapterSheetCard } from './notes.js';
+import { renderReviewView } from './review.js';
+import { isCardDue, getRetrievability } from './fsrs.js';
 
 export function esc(str = '') {
   return String(str)
@@ -156,9 +158,7 @@ export async function renderView(state, dom) {
     return renderSubjectsDashboard(state, dom);
   }
   if (state.tab === 'errors') return renderErrorsView(state, dom);
-  if (state.tab === 'review') {
-    return renderPlaceholder(dom, 'FSRS Blind Interleaved Review', 'Coming in Pass 3', 'Automatically queues due topics and active Error Log traps across chapters with chapter headers hidden.');
-  }
+  if (state.tab === 'review') return renderReviewView(state, dom);
   if (state.tab === 'settings') return renderSettingsView(dom);
 }
 
@@ -308,7 +308,8 @@ async function renderSubjectView(state, dom) {
     html += `</div>`;
   }
   dom.elMain.innerHTML = html;
-      }
+}
+
 async function renderChapterView(state, dom) {
   const [subject, chapter, errors] = await Promise.all([
     getOne('subjects', state.subjectId),
@@ -379,6 +380,13 @@ async function renderChapterView(state, dom) {
         }).join('');
       }
 
+      const r = getRetrievability(topic.fsrs);
+      const dueBadge = topic.fsrs && isCardDue(topic.fsrs)
+        ? '<span class="badge badge-warn">Review Due</span>'
+        : r !== null
+          ? `<span class="badge">${Math.round(r * 100)}% R</span>`
+          : '';
+
       html += `
         <div class="card card-clickable" data-open-topic="${esc(topic.id)}">
           <div class="card-top">
@@ -386,7 +394,10 @@ async function renderChapterView(state, dom) {
               <h3 class="card-title">${esc(topic.name)}</h3>
               <p class="card-meta">${ev.pct}% complete</p>
             </div>
-            ${ev.mastered ? '<span class="badge badge-success">Mastered</span>' : ''}
+            <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+              ${dueBadge}
+              ${ev.mastered ? '<span class="badge badge-success">Mastered</span>' : ''}
+            </div>
           </div>
           <div class="pillar-dots">${dots}</div>
         </div>
@@ -435,14 +446,18 @@ async function renderTopicView(state, dom) {
         ? 'Pillar 5 unlocked.'
         : 'Clear Pillars 1, 2, and 3 to unlock Pillar 5.');
 
+  const r = getRetrievability(topic.fsrs);
+  const fsrsText = topic.fsrs
+    ? ` · FSRS ${r !== null ? `${Math.round(r * 100)}% R` : ''} (S=${topic.fsrs.stability}d)`
+    : '';
+
   let html = `
     <div class="card" style="margin-bottom:14px;">
       <div class="card-top">
         <div>
           <span class="badge badge-${esc(subject.mode)}">${esc(MODE_META[subject.mode]?.label || 'Conceptual')} Mode</span>
           <p class="card-meta" style="margin-top:8px;">
-            ${summaryText}
-            ${activeErrCount > 0 ? ` · ${activeErrCount} active error${activeErrCount === 1 ? '' : 's'}` : ''}
+            ${summaryText}${activeErrCount > 0 ? ` · ${activeErrCount} active error${activeErrCount === 1 ? '' : 's'}` : ''}${esc(fsrsText)}
           </p>
         </div>
         <div class="topic-actions">
@@ -598,20 +613,6 @@ async function renderTopicView(state, dom) {
   dom.elMain.innerHTML = html;
 }
 
-function renderPlaceholder(dom, title, badge, desc) {
-  dom.elBack.classList.add('hidden');
-  dom.elAction.classList.add('hidden');
-  dom.elTitle.textContent = title;
-  dom.elSub.textContent = badge;
-  dom.elMain.innerHTML = `
-    <div class="empty-state">
-      <span class="badge badge-warn" style="margin-bottom:12px;">${esc(badge)}</span>
-      <h2>${esc(title)}</h2>
-      <p>${esc(desc)}</p>
-    </div>
-  `;
-}
-
 async function renderSettingsView(dom) {
   dom.elBack.classList.add('hidden');
   dom.elAction.classList.add('hidden');
@@ -623,14 +624,14 @@ async function renderSettingsView(dom) {
     <div class="card" style="margin-bottom:14px;">
       <h3 class="card-title">Local Storage Status</h3>
       <p class="card-meta" style="margin-top:6px;">
-        Storage engine: <strong>IndexedDB (100% On-Device)</strong><br/>
+        Storage engine: <strong>IndexedDB (On-Device)</strong><br/>
         Persistence lock: <strong>${info.persisted ? 'Protected' : 'Standard Browser Quota'}</strong><br/>
         Space used: <strong>${esc(info.usageMB)} MB</strong>
       </p>
     </div>
     <div class="card" style="margin-bottom:14px;">
       <h3 class="card-title">JSON Backup & Restore</h3>
-      <p class="card-meta" style="margin:6px 0 14px;">Export your entire syllabus, pillar checks, error logs, and notes anytime as a single JSON file.</p>
+      <p class="card-meta" style="margin:6px 0 14px;">Export your entire syllabus, pillar checks, FSRS data, error logs, and notes anytime as a single JSON file.</p>
       <div class="stack-btns">
         <button class="btn btn-primary" data-click="export-json">Export JSON Backup</button>
         <button class="btn" data-click="trigger-import-json">Import JSON Backup</button>
@@ -646,9 +647,11 @@ async function renderSettingsView(dom) {
         [DONE] Patch C: Academics/Personal Split, Custom Mode & Stat Drill-Downs<br/>
         [DONE] Pass 2B: Session Runner (Struggle Floor, Word Guardrail & Bell Cues)<br/>
         [DONE] Pass 2C: Dual-Layer Note Vault & In-Session Tools<br/>
-        [NEXT] Pass 3: Offline FSRS & Blind Interleaved Review<br/>
-        [NEXT] Pass 4: Standalone Phone PWA Install<br/>
-        [NEXT] Pass 5: Gemini BYOK AI Critic & Question Engine
+        [DONE] Patch 2D: Camera Capture, Note Photos & Stuck Outcome Gate<br/>
+        [DONE] Pass 3: Offline FSRS-5 & Blind Interleaved Review<br/>
+        [NEXT] Custom Upgrades: Error Split, Calendar/Reports & Exam Triage<br/>
+        [NEXT] Pass 5: Gemini BYOK AI Critic & Handwriting OCR<br/>
+        [NEXT] Pass 4: Standalone Offline PWA Install
       </p>
     </div>
   `;
