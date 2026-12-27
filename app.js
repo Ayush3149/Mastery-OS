@@ -44,6 +44,7 @@ import {
   handleNotesModalChange,
   handleNotesModalSubmit
 } from './notes.js';
+import { handleReviewClick, handleReviewKeydown } from './review.js';
 
 const state = {
   tab: 'syllabus',
@@ -55,7 +56,10 @@ const state = {
   statModal: null,
   activeSession: null,
   errorFilter: 'active',
-  errorSubjectFilter: 'all'
+  errorSubjectFilter: 'all',
+  reviewCategory: 'all',
+  reviewType: 'mixed',
+  reviewQueue: null
 };
 
 const dom = {
@@ -197,6 +201,12 @@ dom.elAction.addEventListener('click', () => {
   if (act === 'add-error-session' && state.activeSession) {
     showAddErrorModal(openModal, showToast, { topicId: state.activeSession.topicId });
   }
+  if (act === 'quit-review' && state.reviewQueue) {
+    if (state.reviewQueue.index >= state.reviewQueue.items.length || confirm('Leave this blind review session? Graded cards stay saved.')) {
+      state.reviewQueue = null;
+      render();
+    }
+  }
 });
 
 dom.elNav.addEventListener('click', (e) => {
@@ -212,8 +222,19 @@ dom.elNav.addEventListener('click', (e) => {
     state.chapterId = null;
     state.topicId = null;
   }
+  if (target === 'review' && state.tab === 'review' && state.reviewQueue && state.reviewQueue.index >= state.reviewQueue.items.length) {
+    state.reviewQueue = null;
+  }
   state.tab = target;
   render();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (!elModalOverlay.classList.contains('hidden')) {
+    if (e.key === 'Escape') closeModal();
+    return;
+  }
+  handleReviewKeydown(e, state, showToast, render);
 });
 
 document.getElementById('btn-modal-close').addEventListener('click', closeModal);
@@ -277,6 +298,7 @@ elModalBody.addEventListener('change', async (e) => {
 elModalBody.addEventListener('input', (e) => {
   handleErrorModalInput(e);
 });
+
 elModalBody.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (await handleNotesModalSubmit(e.target, closeModal, showToast, render)) return;
@@ -368,6 +390,7 @@ dom.elMain.addEventListener('click', async (e) => {
   }
 
   if (await handleSessionClick(e, state, showToast, render)) return;
+  if (await handleReviewClick(e, state, showToast, render)) return;
   if (await handleErrorClick(e, state, openModal, showToast, render)) return;
 
   const openNotesBtn = e.target.closest('[data-open-topic-notes]');
@@ -650,6 +673,7 @@ dom.elMain.addEventListener('change', async (e) => {
       state.subjectId = null;
       state.chapterId = null;
       state.topicId = null;
+      state.reviewQueue = null;
       showToast('Backup restored successfully');
       render();
     } catch (err) {
@@ -669,4 +693,3 @@ async function boot() {
 }
 
 boot();
-        
