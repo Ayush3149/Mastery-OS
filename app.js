@@ -46,6 +46,13 @@ import {
 } from './notes.js';
 import { handleReviewClick, handleReviewChange, handleReviewKeydown } from './review.js';
 import { handleReportsClick, handleReportsChange, toLocalDateKey } from './reports.js';
+import {
+  handleExamsClick,
+  handleExamsChange,
+  handleExamsInput,
+  exportExamProfiles,
+  importExamProfiles
+} from './exams.js';
 
 const nowInit = new Date();
 
@@ -75,10 +82,15 @@ const state = {
   reportCalYear: nowInit.getFullYear(),
   reportCalMonth: nowInit.getMonth(),
   reportSelectedDate: toLocalDateKey(nowInit.getTime()),
-  triageCategory: 'academics',
+  triageTab: 'audit',
   triageSubject: 'all',
   triageLevel: 'chapters',
-  triageTier: 'all'
+  triageTier: 'all',
+  activeExamId: null,
+  examViewTab: 'schedule',
+  examTopicSubFilter: 'all',
+  examTopicTierFilter: 'all',
+  examDraft: null
 };
 
 const dom = {
@@ -205,6 +217,7 @@ dom.elBack.addEventListener('click', () => {
   if (state.syllabusSubView) {
     state.syllabusSubView = null;
     state.returnContext = null;
+    state.examDraft = null;
     return render();
   }
   if (state.returnContext) {
@@ -263,6 +276,7 @@ dom.elNav.addEventListener('click', (e) => {
   state.returnContext = null;
   if (target === 'syllabus' && state.tab === 'syllabus') {
     state.syllabusSubView = null;
+    state.examDraft = null;
     state.subjectId = null;
     state.chapterId = null;
     state.topicId = null;
@@ -403,6 +417,7 @@ elModalBody.addEventListener('submit', async (e) => {
 
 dom.elMain.addEventListener('input', (e) => {
   handleSessionInput(e, state);
+  handleExamsInput(e, state);
 });
 
 dom.elMain.addEventListener('submit', async (e) => {
@@ -437,6 +452,7 @@ dom.elMain.addEventListener('click', async (e) => {
   }
 
   if (await handleSessionClick(e, state, showToast, render)) return;
+  if (await handleExamsClick(e, state, showToast, render)) return;
   if (handleReportsClick(e, state, render)) return;
   if (await handleReviewClick(e, state, showToast, render)) return;
   if (await handleErrorClick(e, state, openModal, showToast, render)) return;
@@ -642,6 +658,7 @@ dom.elMain.addEventListener('click', async (e) => {
     }
     if (cmd === 'export-json') {
       const payload = await exportDatabase();
+      payload.examProfiles = exportExamProfiles();
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -661,6 +678,7 @@ dom.elMain.addEventListener('click', async (e) => {
 
 dom.elMain.addEventListener('change', async (e) => {
   if (handleSessionChange(e, state)) return;
+  if (await handleExamsChange(e, state, showToast, render)) return;
   if (handleReportsChange(e, state, render)) return;
   if (handleReviewChange(e, state, render)) return;
 
@@ -741,8 +759,12 @@ dom.elMain.addEventListener('change', async (e) => {
       return;
     }
     try {
-      const text = await file.text();
-      await importDatabase(JSON.parse(text));
+      const parsed = JSON.parse(await file.text());
+      const { examProfiles, ...dbOnly } = parsed;
+      await importDatabase(dbOnly);
+      if (Array.isArray(examProfiles)) {
+        importExamProfiles(examProfiles);
+      }
       state.syllabusSubView = null;
       state.returnContext = null;
       state.subjectId = null;
@@ -753,6 +775,8 @@ dom.elMain.addEventListener('change', async (e) => {
       state.reviewChapterFilter = 'all';
       state.errorSubjectFilter = 'all';
       state.triageSubject = 'all';
+      state.activeExamId = null;
+      state.examDraft = null;
       showToast('Backup restored successfully');
       render();
     } catch (err) {
