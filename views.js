@@ -4,6 +4,7 @@ import { renderErrorsView } from './errors.js';
 import { renderSessionRunner, renderTopicSessionsBlock, stopSessionTicker } from './sessions.js';
 import { renderTopicNotesCard, renderChapterSheetCard } from './notes.js';
 import { renderReviewView } from './review.js';
+import { renderReportsView, renderTriageView } from './reports.js';
 import { isCardDue, getRetrievability } from './fsrs.js';
 
 export function esc(str = '') {
@@ -152,6 +153,8 @@ export async function renderView(state, dom) {
   stopSessionTicker();
 
   if (state.tab === 'syllabus') {
+    if (state.syllabusSubView === 'reports') return renderReportsView(state, dom);
+    if (state.syllabusSubView === 'triage') return renderTriageView(state, dom);
     if (state.topicId) return renderTopicView(state, dom);
     if (state.chapterId) return renderChapterView(state, dom);
     if (state.subjectId) return renderSubjectView(state, dom);
@@ -194,6 +197,10 @@ async function renderSubjectsDashboard(state, dom) {
       <button type="button" class="filter-pill ${cat === 'personal' ? 'active' : ''}" data-syl-cat="personal">Personal (${persSubs.length})</button>
     </div>
     ${buildStatsStrip('category', cat, catTopics, subMap, errCounts)}
+    <div class="btn-row-2" style="margin-bottom:14px;">
+      <button type="button" class="btn dash-tool-btn" data-open-subview="reports">Calendar & Reports</button>
+      <button type="button" class="btn dash-tool-btn" data-open-subview="triage">Exam Triage</button>
+    </div>
   `;
 
   if (catSubs.length === 0) {
@@ -648,8 +655,8 @@ async function renderSettingsView(dom) {
         [DONE] Pass 2B: Session Runner (Struggle Floor, Word Guardrail & Bell Cues)<br/>
         [DONE] Pass 2C: Dual-Layer Note Vault & In-Session Tools<br/>
         [DONE] Patch 2D: Camera Capture, Note Photos & Stuck Outcome Gate<br/>
-        [DONE] Pass 3: Offline FSRS-5 & Blind Interleaved Review<br/>
-        [NEXT] Custom Upgrades: Error Split, Calendar/Reports & Exam Triage<br/>
+        [DONE] Pass 3: Offline FSRS-5 & Blind Interleaved Review (Scoped & Full)<br/>
+        [DONE] Custom Upgrades: Error Split, Session Calendar/Reports & Exam Triage<br/>
         [NEXT] Pass 5: Gemini BYOK AI Critic & Handwriting OCR<br/>
         [NEXT] Pass 4: Standalone Offline PWA Install
       </p>
