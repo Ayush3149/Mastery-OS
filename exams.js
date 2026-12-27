@@ -153,6 +153,19 @@ export function importExamProfiles(profiles) {
   saveExamProfiles(profiles);
 }
 
+export function openNewExamDraft(state) {
+  state.activeExamId = null;
+  state.examDraft = {
+    isNew: true,
+    id: null,
+    name: '',
+    dailyCap: 5,
+    subjectDates: {},
+    selectedTopics: []
+  };
+  state.examViewTab = 'setup';
+}
+
 export function getExamTasks(subMode, pillarKey) {
   const mode = getExamMode(subMode);
   return EXAM_TEMPLATES[mode]?.[pillarKey] || EXAM_TEMPLATES.conceptual[pillarKey] || [];
@@ -189,9 +202,76 @@ export function computeRecommendedPillars(triageInfo, daysLeft = 14) {
   if (triageInfo.tier === 'moderate') {
     return ['e2', 'e3', 'e4'];
   }
-  // strong
   const hasErrors = triageInfo.activeErrCount > 0 || triageInfo.totalRelapses > 0;
   return hasErrors ? ['e2', 'e3', 'e4'] : ['e3', 'e4'];
+}
+
+function summarizeProfile(profile, ctx, todayKey) {
+  const { subMap, triageMap } = ctx;
+  const selectedIds = (profile.selectedTopics || []).filter((id) => triageMap[id] && profile.topics?.[id]);
+  let totalTasks = 0;
+  let doneTasks = 0;
+  let totalPillars = 0;
+  let donePillars = 0;
+  let overdueCount = 0;
+  let todayCount = 0;
+  let missingDateCount = 0;
+  const examSubsUsed = new Set();
+
+  for (const topId of selectedIds) {
+    const tri = triageMap[topId];
+    const sub = subMap[tri.sub.id];
+    const tState = profile.topics[topId];
+    examSubsUsed.add(sub.id);
+
+    const prog = computeTopicProgress(tState, sub.mode);
+    totalTasks += prog.total;
+    doneTasks += prog.done;
+
+    const examKey = profile.subjectDates?.[sub.id] || '';
+    if (!examKey) missingDateCount++;
+
+    for (const pk of tState.pillars || []) {
+      totalPillars++;
+      if (isPillarDone(tState, sub.mode, pk)) {
+        donePillars++;
+        continue;
+      }
+      const dateKey = tState.schedule?.[pk];
+      if (!dateKey) continue;
+      if (dateKey < todayKey) overdueCount++;
+      else if (dateKey === todayKey) todayCount++;
+    }
+  }
+
+  const pct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
+  const countdownChips = [...examSubsUsed]
+    .map((sid) => {
+      const sub = subMap[sid];
+      const dateKey = profile.subjectDates?.[sid] || '';
+      const d = dateKey ? diffDays(todayKey, dateKey) : null;
+      return { sub, dateKey, d, gap: computeCepedaGap(d) };
+    })
+    .sort((a, b) => (a.d ?? 9999) - (b.d ?? 9999));
+
+  const nextExam = countdownChips.find((c) => c.d !== null && c.d >= 0) || null;
+  const allPassed = countdownChips.length > 0 && countdownChips.every((c) => c.d !== null && c.d < 0);
+
+  return {
+    selectedIds,
+    topicCount: selectedIds.length,
+    totalTasks,
+    doneTasks,
+    totalPillars,
+    donePillars,
+    overdueCount,
+    todayCount,
+    missingDateCount,
+    pct,
+    countdownChips,
+    nextExam,
+    allPassed
+  };
 }
 
 function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDateKey()) {
@@ -199,7 +279,6 @@ function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDa
   const dayLoad = {};
   const addLoad = (k) => { dayLoad[k] = (dayLoad[k] || 0) + 1; };
 
-  // Count already-locked/scheduled tasks? No — rebalance strictly redistributes unchecked pillars.
   const pendingBlocks = [];
   let passedCount = 0;
   let missingDateCount = 0;
@@ -227,7 +306,6 @@ function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDa
     }
 
     tState.schedule = tState.schedule || {};
-    // Preserve completed pillars' prior schedule dates for reference
     const nextSched = {};
     for (const pk of tState.pillars || []) {
       if (isPillarDone(tState, sub.mode, pk) && tState.schedule[pk]) {
@@ -239,7 +317,6 @@ function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDa
     pendingBlocks.push({ topId, tri, sub, examKey, dLeft, uncheckedPillars });
   }
 
-  // Prioritize closest exam first, then weakest score first
   pendingBlocks.sort((a, b) => a.dLeft - b.dLeft || a.tri.score - b.tri.score);
 
   const pickSlotWithCap = (targetKey, minKey, maxKey) => {
@@ -248,7 +325,6 @@ function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDa
       addLoad(clamped);
       return clamped;
     }
-    // Try pulling earlier first (never procrastinating onto exam eve)
     let cursor = clamped;
     while (cursor > minKey) {
       cursor = addDaysKey(cursor, -1);
@@ -257,7 +333,6 @@ function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDa
         return cursor;
       }
     }
-    // Otherwise try moving forward up to maxKey
     cursor = clamped;
     while (cursor < maxKey) {
       cursor = addDaysKey(cursor, 1);
@@ -266,7 +341,6 @@ function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDa
         return cursor;
       }
     }
-    // Fallback to least loaded day in [minKey, maxKey]
     let bestKey = clamped;
     let bestLoad = dayLoad[clamped] || 0;
     cursor = minKey;
@@ -291,7 +365,7 @@ function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDa
     const tState = profile.topics[topId];
     const has = (pk) => uncheckedPillars.includes(pk);
 
-    if (dLeft === 0) {
+    if (dLeft <= 1) {
       for (const pk of uncheckedPillars) {
         tState.schedule[pk] = todayKey;
         addLoad(todayKey);
@@ -302,25 +376,17 @@ function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDa
 
     const eveKey = addDaysKey(examKey, -1);
     const G = computeCepedaGap(dLeft);
+    const preEveMax = addDaysKey(eveKey, -1);
 
-    if (dLeft === 1) {
-      for (const pk of uncheckedPillars) {
-        tState.schedule[pk] = todayKey;
-        addLoad(todayKey);
-        scheduledBlockCount++;
-      }
-      continue;
-    }
-
-    // D >= 2: Backwards Cepeda Ridgeline placement with Exam-Eve Lock for E4
-    const preEveMax = addDaysKey(eveKey, -1); // strictly >= todayKey when dLeft >= 2
-
-    let e4Key = null;
     if (has('e4')) {
-      e4Key = pickSlotWithCap(eveKey, Math.max(todayKey, addDaysKey(eveKey, -1)) === eveKey ? eveKey : addDaysKey(eveKey, -1), eveKey);
-      // Keep E4 strongly locked to exam eve; allow D-2 only if eve overloaded and D>=3
-      if (dLeft === 2) e4Key = eveKey;
-      tState.schedule.e4 = e4Key;
+      if (dLeft === 2) {
+        tState.schedule.e4 = eveKey;
+        addLoad(eveKey);
+      } else {
+        const dayBeforeEve = addDaysKey(eveKey, -1);
+        const e4Min = dayBeforeEve > todayKey ? dayBeforeEve : todayKey;
+        tState.schedule.e4 = pickSlotWithCap(eveKey, e4Min, eveKey);
+      }
       scheduledBlockCount++;
     }
 
@@ -361,8 +427,7 @@ function buildBackwardsSchedule(profile, triageMap, subMap, todayKey = toLocalDa
         rawE1 = addDaysKey(e3Key, -1);
         maxE1 = addDaysKey(e3Key, -1);
       }
-      const e1Key = pickSlotWithCap(rawE1, todayKey, maxE1);
-      tState.schedule.e1 = e1Key;
+      tState.schedule.e1 = pickSlotWithCap(rawE1, todayKey, maxE1);
       scheduledBlockCount++;
     }
   }
@@ -375,7 +440,6 @@ function ensureTopicsAssigned(profile, triageMap, subMap, todayKey = toLocalDate
   profile.topics = profile.topics || {};
   const selectedSet = new Set(profile.selectedTopics || []);
 
-  // Remove deselected topic entries cleanly
   for (const tid of Object.keys(profile.topics)) {
     if (!selectedSet.has(tid)) delete profile.topics[tid];
   }
@@ -441,21 +505,7 @@ async function loadAcademicContext() {
   return { acadSubs, chapters: chapters.filter((c) => acadSubIds.has(c.subjectId)), acadTopics, subMap, chMap, triageMap };
 }
 
-function getActiveProfile(state, profiles) {
-  if (!profiles.length) {
-    state.activeExamId = null;
-    return null;
-  }
-  if (state.activeExamId && profiles.some((p) => p.id === state.activeExamId)) {
-    return profiles.find((p) => p.id === state.activeExamId);
-  }
-  const firstActive = profiles.find((p) => !p.archived) || profiles[0];
-  state.activeExamId = firstActive.id;
-  return firstActive;
-}
-
 function interleaveDayBlocks(blocks) {
-  // Round-robin interleave across subjects so consecutive blocks switch strategy/subject
   const buckets = {};
   for (const b of blocks) {
     const k = b.sub.id;
@@ -502,7 +552,13 @@ export async function renderExamPlannerView(state, dom) {
   const ctx = await loadAcademicContext();
   const todayKey = toLocalDateKey();
 
+  dom.elBack.classList.remove('hidden');
+
+  // Empty academic syllabus guardrail
   if (!ctx.acadSubs.length || !ctx.acadTopics.length) {
+    dom.elTitle.textContent = 'Exam Planner';
+    dom.elSub.textContent = 'Academics Only · E1–E4 + Datesheet';
+    dom.elAction.classList.add('hidden');
     dom.elMain.innerHTML = `
       <div class="pill-row">
         <button type="button" class="filter-pill" data-tri-tab="audit">Readiness Audit</button>
@@ -516,101 +572,225 @@ export async function renderExamPlannerView(state, dom) {
     return;
   }
 
-  let profile = getActiveProfile(state, profiles);
-  let tab = state.examViewTab || 'schedule';
-  if (!profile) tab = 'setup';
+  // Case 1: Creating a brand-new exam plan
+  if (state.examDraft?.isNew) {
+    dom.elTitle.textContent = 'New Exam Plan';
+    dom.elSub.textContent = 'Pick Syllabus & Datesheet';
+    dom.elAction.classList.add('hidden');
+
+    dom.elMain.innerHTML = `
+      <div class="exam-open-bar">
+        <button type="button" class="btn-ghost-sm" data-exam-open-hub="1">&larr; All Exam Plans</button>
+        <span class="card-meta" style="margin:0;">Step 1: Setup</span>
+      </div>
+      ${buildSetupHtml(state, ctx, todayKey, null)}
+    `;
+    return;
+  }
+
+  // Validate activeExamId against stored profiles
+  const openProfile = state.activeExamId
+    ? profiles.find((p) => p.id === state.activeExamId) || null
+    : null;
+  if (!openProfile && state.activeExamId) {
+    state.activeExamId = null;
+  }
+
+  // Case 2: Exam Plans Hub (card list of all exam plans)
+  if (!openProfile) {
+    dom.elTitle.textContent = 'Exam Plans';
+    dom.elSub.textContent = 'Academics · E1–E4 + Datesheet';
+    dom.elAction.textContent = '+ Plan';
+    dom.elAction.classList.remove('hidden');
+    dom.elAction.dataset.action = 'new-exam';
+    dom.elMain.innerHTML = buildHubHtml(state, profiles, ctx, todayKey);
+    return;
+  }
+
+  // Case 3: Inside a single individual Exam Plan
+  const tab = ['schedule', 'topics', 'setup'].includes(state.examViewTab) ? state.examViewTab : 'schedule';
   state.examViewTab = tab;
 
-  // Initialize draft when opening Setup with no draft active
-  if (tab === 'setup' && !state.examDraft) {
-    state.examDraft = profile
-      ? {
-          isNew: false,
-          id: profile.id,
-          name: profile.name,
-          dailyCap: profile.dailyCap || 5,
-          subjectDates: { ...(profile.subjectDates || {}) },
-          selectedTopics: [...(profile.selectedTopics || [])]
-        }
-      : {
-          isNew: true,
-          id: null,
-          name: '',
-          dailyCap: 5,
-          subjectDates: {},
-          selectedTopics: []
-        };
+  if (tab === 'setup' && (!state.examDraft || state.examDraft.id !== openProfile.id)) {
+    state.examDraft = {
+      isNew: false,
+      id: openProfile.id,
+      name: openProfile.name,
+      dailyCap: openProfile.dailyCap || 5,
+      subjectDates: { ...(openProfile.subjectDates || {}) },
+      selectedTopics: [...(openProfile.selectedTopics || [])]
+    };
   }
+
+  dom.elTitle.textContent = openProfile.name;
+  dom.elSub.textContent = openProfile.archived ? 'Archived Exam Plan' : 'Isolated E1–E4 · Cepeda Datesheet';
+  dom.elAction.classList.add('hidden');
+
+  let html = `
+    <div class="exam-open-bar">
+      <button type="button" class="btn-ghost-sm" data-exam-open-hub="1">&larr; All Exam Plans</button>
+      <span class="badge ${openProfile.archived ? '' : 'badge-conceptual'}">${openProfile.archived ? 'Archived' : 'Active Plan'}</span>
+    </div>
+
+    <div class="pill-row">
+      <button type="button" class="filter-pill ${tab === 'schedule' ? 'active' : ''}" data-exam-tab="schedule">Schedule</button>
+      <button type="button" class="filter-pill ${tab === 'topics' ? 'active' : ''}" data-exam-tab="topics">Syllabus & Pillars</button>
+      <button type="button" class="filter-pill ${tab === 'setup' ? 'active' : ''}" data-exam-tab="setup">Datesheet & Edit</button>
+    </div>
+  `;
+
+  if (tab === 'setup') {
+    html += buildSetupHtml(state, ctx, todayKey, openProfile);
+  } else if (tab === 'topics') {
+    html += buildTopicsHtml(state, openProfile, ctx, todayKey);
+  } else {
+    html += buildScheduleHtml(openProfile, ctx, todayKey);
+  }
+
+  dom.elMain.innerHTML = html;
+}
+
+function buildHubHtml(state, profiles, ctx, todayKey) {
+  const activePlans = profiles.filter((p) => !p.archived);
+  const archivedPlans = profiles.filter((p) => p.archived);
+  const listTab = (state.examListTab === 'archived' && archivedPlans.length > 0) ? 'archived' : 'active';
+  state.examListTab = listTab;
+
+  const shownPlans = (listTab === 'archived' ? archivedPlans : activePlans)
+    .map((profile) => ({ profile, summary: summarizeProfile(profile, ctx, todayKey) }))
+    .sort((a, b) => {
+      const ad = a.summary.nextExam ? a.summary.nextExam.d : 9999;
+      const bd = b.summary.nextExam ? b.summary.nextExam.d : 9999;
+      if (ad !== bd) return ad - bd;
+      return (b.profile.updatedAt || b.profile.createdAt || 0) - (a.profile.updatedAt || a.profile.createdAt || 0);
+    });
 
   let html = `
     <div class="pill-row">
       <button type="button" class="filter-pill" data-tri-tab="audit">Readiness Audit</button>
       <button type="button" class="filter-pill active" data-tri-tab="planner">Exam Planner (E1–E4)</button>
     </div>
+  `;
 
-    <div class="card" style="margin-bottom:12px;">
-      <div class="exam-profile-bar">
-        ${profiles.length > 0 ? `
-          <select id="exam-profile-select" class="select" style="flex:1; min-width:140px;">
-            ${profiles.map((p) => `<option value="${esc(p.id)}" ${profile && p.id === profile.id ? 'selected' : ''}>${esc(p.name)}${p.archived ? ' (Archived)' : ''}</option>`).join('')}
-          </select>
-        ` : `<div class="card-meta" style="margin:0; flex:1;">No exam profiles yet. Create one below.</div>`}
-        <button type="button" class="btn btn-primary btn-inline" data-exam-new="1">+ New Exam</button>
-      </div>
-      ${profile ? `
-        <div class="exam-profile-meta-row">
-          <span class="card-meta" style="margin:0;">${profile.archived ? 'Archived Profile' : 'Isolated Exam Checkboxes · Main 5 Pillars Untouched'}</span>
-          <div style="display:flex; gap:8px;">
-            <button type="button" class="btn-ghost-sm" data-exam-archive="${esc(profile.id)}">${profile.archived ? 'Restore' : 'Archive'}</button>
-            <button type="button" class="btn-ghost-sm danger" data-exam-delete="${esc(profile.id)}">Delete</button>
-          </div>
+  if (profiles.length === 0) {
+    html += `
+      <div class="empty-state">
+        <h2>No Exam Plans Yet</h2>
+        <p>Create a dedicated plan for any upcoming test (like <em>Unit Test 2</em> or <em>Class 11 Finals</em>). Exam checkboxes stay completely separate from your main 5 Pillars.</p>
+        <div class="stack-btns">
+          <button type="button" class="btn btn-primary" data-exam-new="1">+ Create First Exam Plan</button>
         </div>
-      ` : ''}
+      </div>
+    `;
+    return html;
+  }
+
+  html += `
+    <div class="exam-hub-cta">
+      <button type="button" class="btn btn-primary" data-exam-new="1">+ Create New Exam Plan</button>
     </div>
   `;
 
-  if (profile) {
+  if (archivedPlans.length > 0) {
     html += `
       <div class="pill-row">
-        <button type="button" class="filter-pill ${tab === 'schedule' ? 'active' : ''}" data-exam-tab="schedule">Schedule</button>
-        <button type="button" class="filter-pill ${tab === 'topics' ? 'active' : ''}" data-exam-tab="topics">Syllabus & Pillars</button>
-        <button type="button" class="filter-pill ${tab === 'setup' ? 'active' : ''}" data-exam-tab="setup">Setup & Datesheet</button>
+        <button type="button" class="filter-pill ${listTab === 'active' ? 'active' : ''}" data-exam-list-tab="active">Active Plans (${activePlans.length})</button>
+        <button type="button" class="filter-pill ${listTab === 'archived' ? 'active' : ''}" data-exam-list-tab="archived">Archived (${archivedPlans.length})</button>
       </div>
     `;
   }
 
-  if (tab === 'setup' || !profile) {
-    html += buildSetupHtml(state, ctx, todayKey);
-  } else if (tab === 'topics') {
-    html += buildTopicsHtml(state, profile, ctx, todayKey);
-  } else {
-    html += buildScheduleHtml(profile, ctx, todayKey);
+  if (shownPlans.length === 0) {
+    html += `
+      <div class="empty-state">
+        <h2>No Active Exam Plans</h2>
+        <p>Create a new plan above, or restore a previous exam from <strong>Archived</strong>.</p>
+      </div>
+    `;
+    return html;
   }
 
-  dom.elMain.innerHTML = html;
+  html += `<div class="section-label">${listTab === 'archived' ? 'Archived' : 'Your Exam Plans'} (${shownPlans.length})</div><div class="card-list">`;
+
+  for (const { profile, summary } of shownPlans) {
+    let statusBadge = '<span class="badge">No Dates Set</span>';
+    if (profile.archived) {
+      statusBadge = '<span class="badge">Archived</span>';
+    } else if (summary.nextExam) {
+      const cls = summary.nextExam.d <= 2 ? 'badge-danger' : summary.nextExam.d <= 7 ? 'badge-warn' : 'badge-conceptual';
+      const label = summary.nextExam.d === 0
+        ? `${summary.nextExam.sub.name}: TODAY`
+        : `${summary.nextExam.sub.name} in ${summary.nextExam.d}d`;
+      statusBadge = `<span class="badge ${cls}">${esc(label)}</span>`;
+    } else if (summary.allPassed) {
+      statusBadge = '<span class="badge badge-success">Dates Passed</span>';
+    }
+
+    const chipPreview = summary.countdownChips.slice(0, 4);
+    const extraChips = Math.max(0, summary.countdownChips.length - chipPreview.length);
+
+    html += `
+      <div class="card card-clickable exam-hub-card" data-exam-hub-open="${esc(profile.id)}">
+        <div class="card-top">
+          <div style="min-width:0;">
+            <h3 class="card-title">${esc(profile.name)}</h3>
+            <p class="card-meta" style="margin-top:4px;">
+              ${summary.topicCount} topic${summary.topicCount === 1 ? '' : 's'} · ${summary.donePillars}/${summary.totalPillars} pillars · ${summary.pct}%
+            </p>
+          </div>
+          <div style="display:flex; flex-direction:column; align-items:flex-end; gap:5px; flex-shrink:0;">
+            ${statusBadge}
+            ${!profile.archived && summary.overdueCount > 0 ? `<span class="badge badge-danger">${summary.overdueCount} Overdue</span>` : !profile.archived && summary.todayCount > 0 ? `<span class="badge badge-warn">${summary.todayCount} Today</span>` : ''}
+          </div>
+        </div>
+
+        ${chipPreview.length > 0 ? `
+          <div class="exam-chip-row" style="margin-top:10px;">
+            ${chipPreview.map((c) => {
+              const txt = c.d === null ? `${c.sub.name}: —` : c.d < 0 ? `${c.sub.name}: Done` : c.d === 0 ? `${c.sub.name}: Today` : `${c.sub.name}: ${c.d}d`;
+              return `<span class="exam-mini-chip">${esc(txt)}</span>`;
+            }).join('')}
+            ${extraChips > 0 ? `<span class="exam-mini-chip">+${extraChips} more</span>` : ''}
+          </div>
+        ` : ''}
+
+        <div class="progress-track" style="margin-top:10px;">
+          <div class="progress-fill ${summary.pct === 100 ? 'complete' : ''}" style="width:${summary.pct}%"></div>
+        </div>
+
+        <div class="exam-hub-footer">
+          ${profile.archived ? `
+            <div style="display:flex; gap:10px;">
+              <button type="button" class="btn-ghost-sm" data-exam-restore="${esc(profile.id)}">Restore</button>
+              <button type="button" class="btn-ghost-sm danger" data-exam-delete="${esc(profile.id)}">Delete</button>
+            </div>
+          ` : `
+            <span class="card-meta" style="margin:0;">Tap to open schedule & checklists</span>
+          `}
+          <span class="exam-open-link">Open &rarr;</span>
+        </div>
+      </div>
+    `;
+  }
+
+  html += `</div>`;
+  return html;
 }
 
 function buildScheduleHtml(profile, ctx, todayKey) {
   const { subMap, chMap, triageMap } = ctx;
-  const selectedIds = (profile.selectedTopics || []).filter((id) => triageMap[id] && profile.topics?.[id]);
+  const summary = summarizeProfile(profile, ctx, todayKey);
+  const selectedIds = summary.selectedIds;
 
   if (!selectedIds.length) {
     return `
       <div class="empty-state">
         <h2>No Topics Selected</h2>
-        <p>Open <strong>Setup & Datesheet</strong> to pick your exam syllabus topics and enter subject exam dates.</p>
-        <button type="button" class="btn btn-primary" data-exam-tab="setup">Open Setup & Datesheet</button>
+        <p>Open <strong>Datesheet & Edit</strong> to pick your exam syllabus topics and enter subject exam dates.</p>
+        <button type="button" class="btn btn-primary" data-exam-tab="setup">Open Datesheet & Edit</button>
       </div>
     `;
   }
-
-  // Overall metrics
-  let totalTasks = 0;
-  let doneTasks = 0;
-  let donePillars = 0;
-  let totalPillars = 0;
-  let missingDateCount = 0;
-  const examSubsUsed = new Set();
 
   const overdueBlocks = [];
   const byDate = {};
@@ -619,23 +799,11 @@ function buildScheduleHtml(profile, ctx, todayKey) {
     const tri = triageMap[topId];
     const sub = subMap[tri.sub.id];
     const tState = profile.topics[topId];
-    examSubsUsed.add(sub.id);
-
-    const prog = computeTopicProgress(tState, sub.mode);
-    totalTasks += prog.total;
-    doneTasks += prog.done;
-
     const examKey = profile.subjectDates?.[sub.id] || '';
     const dLeft = examKey ? diffDays(todayKey, examKey) : null;
-    if (!examKey) missingDateCount++;
 
     for (const pk of tState.pillars || []) {
-      totalPillars++;
-      const pDone = isPillarDone(tState, sub.mode, pk);
-      if (pDone) {
-        donePillars++;
-        continue;
-      }
+      if (isPillarDone(tState, sub.mode, pk)) continue;
       const dateKey = tState.schedule?.[pk];
       if (!dateKey) continue;
       const block = { topId, tri, sub, ch: chMap[tri.topic.chapterId], tState, pillarKey: pk, dateKey, examKey, dLeft };
@@ -648,30 +816,18 @@ function buildScheduleHtml(profile, ctx, todayKey) {
     }
   }
 
-  const pct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
-  const countdownChips = [...examSubsUsed]
-    .map((sid) => {
-      const sub = subMap[sid];
-      const dateKey = profile.subjectDates?.[sid] || '';
-      const d = dateKey ? diffDays(todayKey, dateKey) : null;
-      return { sub, dateKey, d, gap: computeCepedaGap(d) };
-    })
-    .sort((a, b) => (a.d ?? 9999) - (b.d ?? 9999));
-
-  const nextExam = countdownChips.find((c) => c.d !== null && c.d >= 0);
-
   let html = `
     <div class="stats-strip">
       <div class="stat-box">
-        <div class="stat-value">${pct}%</div>
+        <div class="stat-value">${summary.pct}%</div>
         <div class="stat-label">Exam Done</div>
       </div>
       <div class="stat-box">
-        <div class="stat-value">${nextExam ? (nextExam.d === 0 ? 'TODAY' : `${nextExam.d}d`) : '—'}</div>
-        <div class="stat-label">${nextExam ? esc(nextExam.sub.name.slice(0, 10)) : '1st Exam'}</div>
+        <div class="stat-value">${summary.nextExam ? (summary.nextExam.d === 0 ? 'TODAY' : `${summary.nextExam.d}d`) : '—'}</div>
+        <div class="stat-label">${summary.nextExam ? esc(summary.nextExam.sub.name.slice(0, 10)) : '1st Exam'}</div>
       </div>
       <div class="stat-box">
-        <div class="stat-value">${donePillars}/${totalPillars}</div>
+        <div class="stat-value">${summary.donePillars}/${summary.totalPillars}</div>
         <div class="stat-label">Pillars</div>
       </div>
     </div>
@@ -682,7 +838,7 @@ function buildScheduleHtml(profile, ctx, todayKey) {
         <button type="button" class="btn-ghost-sm" data-exam-rebalance="${esc(profile.id)}">Rebalance Days</button>
       </div>
       <div class="exam-chip-row">
-        ${countdownChips.map((c) => {
+        ${summary.countdownChips.map((c) => {
           if (c.d === null) {
             return `<span class="badge">${esc(c.sub.name)}: No Date</span>`;
           }
@@ -695,9 +851,9 @@ function buildScheduleHtml(profile, ctx, todayKey) {
         }).join('')}
       </div>
       <div class="progress-track" style="margin-top:10px;">
-        <div class="progress-fill ${pct === 100 ? 'complete' : ''}" style="width:${pct}%"></div>
+        <div class="progress-fill ${summary.pct === 100 ? 'complete' : ''}" style="width:${summary.pct}%"></div>
       </div>
-      ${missingDateCount > 0 ? `<p class="card-meta" style="margin:8px 0 0; color:#FCD34D;">${missingDateCount} topic${missingDateCount === 1 ? '' : 's'} missing an exam date — add dates in Setup & Datesheet to schedule them.</p>` : ''}
+      ${summary.missingDateCount > 0 ? `<p class="card-meta" style="margin:8px 0 0; color:#FCD34D;">${summary.missingDateCount} topic${summary.missingDateCount === 1 ? '' : 's'} missing an exam date — add dates in <strong>Datesheet & Edit</strong> to schedule them.</p>` : ''}
     </div>
   `;
 
@@ -713,18 +869,18 @@ function buildScheduleHtml(profile, ctx, todayKey) {
 
   const futureDates = Object.keys(byDate).sort();
   if (futureDates.length === 0 && overdueBlocks.length === 0) {
-    if (donePillars === totalPillars && totalPillars > 0) {
+    if (summary.donePillars === summary.totalPillars && summary.totalPillars > 0) {
       html += `
         <div class="empty-state">
           <h2>Exam Prep Cleared</h2>
-          <p>Every assigned E1–E4 pillar in <strong>${esc(profile.name)}</strong> is checked off. Your main Mastery 5 Pillars remain completely unchanged.</p>
+          <p>Every assigned E1–E4 pillar in <strong>${esc(profile.name)}</strong> is checked off. Your main Mastery 5 Pillars remain unchanged.</p>
         </div>
       `;
     } else {
       html += `
         <div class="empty-state">
           <h2>No Upcoming Slots</h2>
-          <p>Make sure exam dates are set in <strong>Setup & Datesheet</strong>, then tap <strong>Rebalance Days</strong>.</p>
+          <p>Make sure exam dates are set in <strong>Datesheet & Edit</strong>, then tap <strong>Build Schedule</strong>.</p>
           <button type="button" class="btn btn-primary" data-exam-rebalance="${esc(profile.id)}">Build Schedule</button>
         </div>
       `;
@@ -850,7 +1006,7 @@ function buildTopicsHtml(state, profile, ctx, todayKey) {
   `;
 
   if (!items.length) {
-    html += `<div class="empty-state"><h2>No Matching Topics</h2><p>Change your filter or select more topics in <strong>Setup & Datesheet</strong>.</p></div>`;
+    html += `<div class="empty-state"><h2>No Matching Topics</h2><p>Change your filter or select more topics in <strong>Datesheet & Edit</strong>.</p></div>`;
     return html;
   }
 
@@ -920,12 +1076,11 @@ function buildTopicsHtml(state, profile, ctx, todayKey) {
   return html;
 }
 
-function buildSetupHtml(state, ctx, todayKey) {
+function buildSetupHtml(state, ctx, todayKey, existingProfile) {
   const { acadSubs, chapters, acadTopics } = ctx;
   const draft = state.examDraft || { isNew: true, id: null, name: '', dailyCap: 5, subjectDates: {}, selectedTopics: [] };
   const selectedSet = new Set(draft.selectedTopics || []);
 
-  // Subjects that have at least one selected topic show up in Datesheet section
   const activeSubIds = new Set(
     acadTopics.filter((t) => selectedSet.has(t.id)).map((t) => t.subjectId)
   );
@@ -933,7 +1088,7 @@ function buildSetupHtml(state, ctx, todayKey) {
 
   let html = `
     <div class="card" style="margin-bottom:12px;">
-      <h3 class="card-title" style="margin-bottom:10px;">${draft.isNew ? 'Create Exam Profile' : 'Edit Exam Profile'}</h3>
+      <h3 class="card-title" style="margin-bottom:10px;">${draft.isNew ? 'Plan Details' : 'Edit Plan Details'}</h3>
       <div class="field">
         <label for="exam-name-input">Exam Name</label>
         <input id="exam-name-input" class="input" type="text" placeholder="e.g., Class 11 Finals or Unit Test 2" value="${esc(draft.name)}" />
@@ -1021,10 +1176,22 @@ function buildSetupHtml(state, ctx, todayKey) {
     </div>
 
     <div class="stack-btns">
-      <button type="button" class="btn btn-primary" data-exam-save-draft="1">${draft.isNew ? 'Create Exam & Build Schedule' : 'Save & Update Schedule'}</button>
-      ${!draft.isNew ? '<button type="button" class="btn" data-exam-cancel-draft="1">Cancel</button>' : ''}
+      <button type="button" class="btn btn-primary" data-exam-save-draft="1">${draft.isNew ? 'Create Plan & Build Schedule' : 'Save Changes & Rebuild Schedule'}</button>
+      <button type="button" class="btn" data-exam-cancel-draft="1">Cancel</button>
     </div>
   `;
+
+  if (!draft.isNew && existingProfile) {
+    html += `
+      <div class="card exam-danger-zone">
+        <div class="err-label" style="margin-bottom:8px;">Plan Actions</div>
+        <div class="btn-row-2">
+          <button type="button" class="btn" data-exam-archive="${esc(existingProfile.id)}">${existingProfile.archived ? 'Restore Plan' : 'Archive Plan'}</button>
+          <button type="button" class="btn btn-danger" data-exam-delete="${esc(existingProfile.id)}">Delete Plan</button>
+        </div>
+      </div>
+    `;
+  }
 
   return html;
 }
@@ -1036,14 +1203,6 @@ export function handleExamsInput(e, state) {
 }
 
 export async function handleExamsChange(e, state, showToast, render) {
-  if (e.target.id === 'exam-profile-select') {
-    state.activeExamId = e.target.value;
-    state.examDraft = null;
-    if (state.examViewTab === 'setup') state.examViewTab = 'schedule';
-    render();
-    return true;
-  }
-
   if (e.target.id === 'exam-topic-sub-filter') {
     state.examTopicSubFilter = e.target.value;
     render();
@@ -1077,7 +1236,7 @@ export async function handleExamsChange(e, state, showToast, render) {
     const topId = e.target.dataset.examTop;
     const taskId = e.target.dataset.examTask;
     const profiles = loadExamProfiles();
-    const profile = getActiveProfile(state, profiles);
+    const profile = profiles.find((p) => p.id === state.activeExamId);
     if (!profile || !profile.topics?.[topId]) return true;
 
     const tState = profile.topics[topId];
@@ -1102,6 +1261,79 @@ export async function handleExamsChange(e, state, showToast, render) {
 export async function handleExamsClick(e, state, showToast, render) {
   if (e.target.closest('[data-tri-tab]')) return false;
 
+  const restoreBtn = e.target.closest('[data-exam-restore]');
+  if (restoreBtn) {
+    e.stopPropagation();
+    const profiles = loadExamProfiles();
+    const profile = profiles.find((p) => p.id === restoreBtn.dataset.examRestore);
+    if (!profile) return true;
+    profile.archived = false;
+    profile.updatedAt = Date.now();
+    saveExamProfiles(profiles);
+    if (!profiles.some((p) => p.archived)) state.examListTab = 'active';
+    showToast('Exam restored to Active Plans.');
+    render();
+    return true;
+  }
+
+  const delBtn = e.target.closest('[data-exam-delete]');
+  if (delBtn) {
+    e.stopPropagation();
+    if (!confirm('Delete this exam plan permanently? (Main Mastery syllabus is unaffected.)')) return true;
+    const next = loadExamProfiles().filter((p) => p.id !== delBtn.dataset.examDelete);
+    saveExamProfiles(next);
+    if (state.activeExamId === delBtn.dataset.examDelete) state.activeExamId = null;
+    state.examDraft = null;
+    if (!next.some((p) => p.archived)) state.examListTab = 'active';
+    showToast('Exam plan deleted.');
+    render();
+    return true;
+  }
+
+  const archBtn = e.target.closest('[data-exam-archive]');
+  if (archBtn) {
+    const profiles = loadExamProfiles();
+    const profile = profiles.find((p) => p.id === archBtn.dataset.examArchive);
+    if (!profile) return true;
+    profile.archived = !profile.archived;
+    profile.updatedAt = Date.now();
+    saveExamProfiles(profiles);
+    state.examDraft = null;
+    if (profile.archived) {
+      state.activeExamId = null;
+      state.examListTab = 'active';
+      showToast('Exam archived — view anytime in Archived.');
+    } else {
+      showToast('Exam restored to Active Plans.');
+    }
+    render();
+    return true;
+  }
+
+  const hubOpen = e.target.closest('[data-exam-hub-open]');
+  if (hubOpen) {
+    state.activeExamId = hubOpen.dataset.examHubOpen;
+    state.examViewTab = 'schedule';
+    state.examDraft = null;
+    render();
+    return true;
+  }
+
+  if (e.target.closest('[data-exam-open-hub]')) {
+    state.activeExamId = null;
+    state.examDraft = null;
+    state.examViewTab = 'schedule';
+    render();
+    return true;
+  }
+
+  const listTabBtn = e.target.closest('[data-exam-list-tab]');
+  if (listTabBtn) {
+    state.examListTab = listTabBtn.dataset.examListTab;
+    render();
+    return true;
+  }
+
   const openTop = e.target.closest('[data-exam-open-topic]');
   if (openTop) {
     state.returnContext = { subView: 'triage', kind: 'topic', topicId: openTop.dataset.examOpenTopic };
@@ -1124,30 +1356,23 @@ export async function handleExamsClick(e, state, showToast, render) {
 
   const examTab = e.target.closest('[data-exam-tab]');
   if (examTab) {
-    const next = examTab.dataset.examTab;
-    state.examViewTab = next;
+    state.examViewTab = examTab.dataset.examTab;
     state.examDraft = null;
     render();
     return true;
   }
 
   if (e.target.closest('[data-exam-new]')) {
-    state.examDraft = {
-      isNew: true,
-      id: null,
-      name: '',
-      dailyCap: 5,
-      subjectDates: {},
-      selectedTopics: []
-    };
-    state.examViewTab = 'setup';
+    openNewExamDraft(state);
     render();
     return true;
   }
 
   if (e.target.closest('[data-exam-cancel-draft]')) {
+    const wasNew = !!state.examDraft?.isNew;
     state.examDraft = null;
-    state.examViewTab = 'schedule';
+    if (wasNew) state.activeExamId = null;
+    else state.examViewTab = 'schedule';
     render();
     return true;
   }
@@ -1226,6 +1451,7 @@ export async function handleExamsClick(e, state, showToast, render) {
       };
       profiles.unshift(profile);
       state.activeExamId = profile.id;
+      state.examListTab = 'active';
     } else {
       profile = profiles.find((p) => p.id === draft.id);
       if (!profile) return true;
@@ -1289,7 +1515,7 @@ export async function handleExamsClick(e, state, showToast, render) {
     const topId = pToggle.dataset.examTop;
     const pk = pToggle.dataset.examPk;
     const profiles = loadExamProfiles();
-    const profile = getActiveProfile(state, profiles);
+    const profile = profiles.find((p) => p.id === state.activeExamId);
     if (!profile || !profile.topics?.[topId]) return true;
     const tState = profile.topics[topId];
     const current = new Set(tState.pillars || []);
@@ -1307,30 +1533,6 @@ export async function handleExamsClick(e, state, showToast, render) {
     const ctx = await loadAcademicContext();
     buildBackwardsSchedule(profile, ctx.triageMap, ctx.subMap);
     saveExamProfiles(profiles);
-    render();
-    return true;
-  }
-
-  const archBtn = e.target.closest('[data-exam-archive]');
-  if (archBtn) {
-    const profiles = loadExamProfiles();
-    const profile = profiles.find((p) => p.id === archBtn.dataset.examArchive);
-    if (!profile) return true;
-    profile.archived = !profile.archived;
-    saveExamProfiles(profiles);
-    showToast(profile.archived ? 'Exam archived.' : 'Exam restored.');
-    render();
-    return true;
-  }
-
-  const delBtn = e.target.closest('[data-exam-delete]');
-  if (delBtn) {
-    if (!confirm('Delete this exam profile permanently? (Main Mastery syllabus is unaffected.)')) return true;
-    const next = loadExamProfiles().filter((p) => p.id !== delBtn.dataset.examDelete);
-    saveExamProfiles(next);
-    state.activeExamId = next[0]?.id || null;
-    state.examDraft = null;
-    showToast('Exam profile deleted.');
     render();
     return true;
   }
