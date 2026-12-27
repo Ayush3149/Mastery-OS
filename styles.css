@@ -1751,3 +1751,55 @@ html, body {
   color: var(--text);
   cursor: pointer;
 }
+
+/* Exam Plans Hub & Cleaner Plan Navigation */
+.exam-hub-cta {
+  margin-bottom: 12px;
+}
+
+.exam-open-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--surface, #111827);
+  border: 1px solid var(--border);
+}
+
+.exam-hub-card {
+  transition: border-color 0.15s ease;
+}
+
+.exam-mini-chip {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 0.72rem;
+  color: var(--muted, #9CA3AF);
+}
+
+.exam-hub-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.exam-open-link {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #93C5FD;
+}
+
+.exam-danger-zone {
+  margin-top: 14px;
+  border-color: rgba(248, 113, 113, 0.35);
+}
