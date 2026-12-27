@@ -47,10 +47,12 @@ import {
 import { handleReviewClick, handleReviewChange, handleReviewKeydown } from './review.js';
 import { handleReportsClick, handleReportsChange, toLocalDateKey } from './reports.js';
 import {
-  openNewExamDraft,
   handleExamsClick,
   handleExamsChange,
   handleExamsInput,
+  handleExamsModalClick,
+  handleExamsModalChange,
+  handleExamsModalSubmit,
   exportExamProfiles,
   importExamProfiles
 } from './exams.js';
@@ -92,6 +94,8 @@ const state = {
   examViewTab: 'schedule',
   examTopicSubFilter: 'all',
   examTopicTierFilter: 'all',
+  examModalFilter: 'remaining',
+  examModalSubFilter: 'all',
   examDraft: null
 };
 
@@ -258,10 +262,6 @@ dom.elAction.addEventListener('click', () => {
   if (act === 'add-subject') showAddSubjectModal();
   if (act === 'add-chapter') showAddChapterModal();
   if (act === 'add-topic') showAddTopicModal();
-  if (act === 'new-exam') {
-    openNewExamDraft(state);
-    render();
-  }
   if (act === 'add-error') {
     const subId = state.errorSubjectFilter !== 'all' ? state.errorSubjectFilter : null;
     showAddErrorModal(openModal, showToast, { subjectId: subId, category: state.errorCategory });
@@ -317,6 +317,7 @@ elModalOverlay.addEventListener('click', (e) => {
 elModalBody.addEventListener('click', async (e) => {
   if (await handleNotesModalClick(e, state, openModal, () => updateSessionClockUI(state))) return;
   if (await handleSessionModalClick(e, state, openModal, showToast)) return;
+  if (await handleExamsModalClick(e, state, openModal, closeModal, render)) return;
   if (handleErrorModalClick(e)) return;
 
   const revealBtn = e.target.closest('[data-reveal-fix]');
@@ -364,6 +365,7 @@ elModalBody.addEventListener('change', async (e) => {
     const hint = document.getElementById('mode-hint');
     if (hint) hint.textContent = MODE_META[e.target.value]?.hint || '';
   }
+  if (await handleExamsModalChange(e, state, openModal, render)) return;
   await handleErrorModalChange(e, showToast);
   handleSessionModalChange(e);
   await handleNotesModalChange(e, showToast);
@@ -376,6 +378,7 @@ elModalBody.addEventListener('input', (e) => {
 elModalBody.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (await handleNotesModalSubmit(e.target, closeModal, showToast, render)) return;
+  if (await handleExamsModalSubmit(e.target, state, closeModal, showToast, render)) return;
 
   if (e.target.id === 'form-add-subject') {
     const name = document.getElementById('sub-name').value.trim();
@@ -465,7 +468,7 @@ dom.elMain.addEventListener('click', async (e) => {
   }
 
   if (await handleSessionClick(e, state, showToast, render)) return;
-  if (await handleExamsClick(e, state, showToast, render)) return;
+  if (await handleExamsClick(e, state, openModal, showToast, render)) return;
   if (handleReportsClick(e, state, render)) return;
   if (await handleReviewClick(e, state, showToast, render)) return;
   if (await handleErrorClick(e, state, openModal, showToast, render)) return;
