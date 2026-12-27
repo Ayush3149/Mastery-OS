@@ -46,6 +46,10 @@ function esc(str = '') {
     .replaceAll("'", '&#39;');
 }
 
+function subjectCategory(sub) {
+  return sub?.category === 'personal' ? 'personal' : 'academics';
+}
+
 export function compressImageFile(file, maxDim = 1080, quality = 0.72) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
@@ -178,8 +182,25 @@ export async function renderErrorsView(state, dom) {
   const chMap = Object.fromEntries(chapters.map((c) => [c.id, c]));
   const topMap = Object.fromEntries(topics.map((t) => [t.id, t]));
 
-  const subFilter = state.errorSubjectFilter || 'all';
-  const scoped = subFilter === 'all' ? errors : errors.filter((e) => e.subjectId === subFilter);
+  const cat = state.errorCategory || 'academics';
+  const acadActiveCount = errors.filter((e) => !e.archived && subjectCategory(subMap[e.subjectId]) === 'academics').length;
+  const persActiveCount = errors.filter((e) => !e.archived && subjectCategory(subMap[e.subjectId]) === 'personal').length;
+  const allActiveCount = errors.filter((e) => !e.archived).length;
+
+  const catSubs = subjects.filter((s) => cat === 'all' || subjectCategory(s) === cat);
+  const catSubIds = new Set(catSubs.map((s) => s.id));
+
+  const subFilter = (state.errorSubjectFilter && state.errorSubjectFilter !== 'all' && catSubIds.has(state.errorSubjectFilter))
+    ? state.errorSubjectFilter
+    : 'all';
+  state.errorSubjectFilter = subFilter;
+
+  const catScoped = cat === 'all'
+    ? errors
+    : errors.filter((e) => subjectCategory(subMap[e.subjectId]) === cat);
+  const scoped = subFilter === 'all'
+    ? catScoped
+    : catScoped.filter((e) => e.subjectId === subFilter);
 
   const activeList = scoped.filter((e) => !e.archived);
   const recurringList = activeList.filter((e) => (e.relapseCount || 0) > 0);
@@ -193,14 +214,23 @@ export async function renderErrorsView(state, dom) {
       : activeList
   ).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
+  const sectionLabel = cat === 'all' ? 'All' : (cat === 'personal' ? 'Personal' : 'Academics');
   dom.elBack.classList.add('hidden');
   dom.elTitle.textContent = 'Error Log';
-  dom.elSub.textContent = `${activeList.length} active · ${retiredList.length} retired`;
+  dom.elSub.textContent = `${sectionLabel} · ${activeList.length} active · ${retiredList.length} retired`;
   dom.elAction.textContent = '+ Error';
   dom.elAction.classList.remove('hidden');
   dom.elAction.dataset.action = 'add-error';
 
+  const catActiveTotal = catScoped.filter((e) => !e.archived).length;
+
   let html = `
+    <div class="pill-row">
+      <button type="button" class="filter-pill ${cat === 'academics' ? 'active' : ''}" data-err-cat="academics">Academics (${acadActiveCount})</button>
+      <button type="button" class="filter-pill ${cat === 'personal' ? 'active' : ''}" data-err-cat="personal">Personal (${persActiveCount})</button>
+      <button type="button" class="filter-pill ${cat === 'all' ? 'active' : ''}" data-err-cat="all">All (${allActiveCount})</button>
+    </div>
+
     <div class="stats-strip">
       <div class="stat-box">
         <div class="stat-value">${activeList.length}</div>
@@ -218,9 +248,9 @@ export async function renderErrorsView(state, dom) {
 
     <div class="field" style="margin-bottom:10px;">
       <select id="err-subject-filter" class="select">
-        <option value="all" ${subFilter === 'all' ? 'selected' : ''}>All Subjects (${errors.filter((e) => !e.archived).length} active)</option>
-        ${subjects.map((s) => {
-          const cnt = errors.filter((e) => !e.archived && e.subjectId === s.id).length;
+        <option value="all" ${subFilter === 'all' ? 'selected' : ''}>All ${esc(sectionLabel)} Subjects (${catActiveTotal} active)</option>
+        ${catSubs.map((s) => {
+          const cnt = catScoped.filter((e) => !e.archived && e.subjectId === s.id).length;
           return `<option value="${esc(s.id)}" ${subFilter === s.id ? 'selected' : ''}>${esc(s.name)} (${cnt} active)</option>`;
         }).join('')}
       </select>
@@ -235,10 +265,10 @@ export async function renderErrorsView(state, dom) {
 
   if (list.length === 0) {
     const emptyMsg = tabFilter === 'retired'
-      ? 'No errors have hit 2/2 spaced cold solves here yet.'
+      ? `No ${sectionLabel.toLowerCase()} errors have hit 2/2 spaced cold solves yet.`
       : tabFilter === 'recurring'
         ? 'No recurring relapses in this view.'
-        : 'No active traps logged here. Tap + Error whenever a problem or draft catches you off guard.';
+        : `No active traps logged in ${sectionLabel}. Tap + Error whenever a problem or draft catches you off guard.`;
     html += `<div class="empty-state"><h2>Nothing Here</h2><p>${esc(emptyMsg)}</p></div>`;
     dom.elMain.innerHTML = html;
     return;
@@ -381,6 +411,15 @@ export async function showAddErrorModal(openModal, showToast, preset = {}) {
     if (t) {
       initSubId = t.subjectId;
       initChId = t.chapterId;
+    }
+  }
+  if (!initSubId && preset.category && preset.category !== 'all') {
+    const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
+    const matchTopic = topics.find((t) => subjectCategory(subMap[t.subjectId]) === preset.category);
+    if (matchTopic) {
+      initSubId = matchTopic.subjectId;
+      initChId = matchTopic.chapterId;
+      initTopId = matchTopic.id;
     }
   }
   if (!initSubId || !subjects.some((s) => s.id === initSubId)) {
@@ -598,6 +637,14 @@ export async function handleErrorClick(e, state, openModal, showToast, render) {
   const thumb = e.target.closest('[data-toggle-thumb]');
   if (thumb) {
     thumb.classList.toggle('expanded');
+    return true;
+  }
+
+  const catBtn = e.target.closest('[data-err-cat]');
+  if (catBtn) {
+    state.errorCategory = catBtn.dataset.errCat;
+    state.errorSubjectFilter = 'all';
+    render();
     return true;
   }
 
