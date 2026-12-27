@@ -1358,3 +1358,191 @@ html, body {
     display: none;
   }
 }
+
+/* Batch 2: Session Calendar, Weekly/Monthly/Yearly Reports & Exam Triage */
+.dash-tool-btn {
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.cal-nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.cal-month-title {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.cal-weekdays,
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+}
+
+.cal-weekdays {
+  margin-bottom: 6px;
+  text-align: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted, #9CA3AF);
+}
+
+.cal-cell {
+  min-height: 54px;
+  padding: 5px 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.cal-cell.empty {
+  border-color: transparent;
+  background: transparent;
+  cursor: default;
+}
+
+.cal-cell.has-data {
+  background: var(--surface-2);
+}
+
+.cal-cell.today {
+  border-color: rgba(96, 165, 250, 0.75);
+}
+
+.cal-cell.selected {
+  border-color: #60A5FA;
+  box-shadow: 0 0 0 1px #60A5FA inset;
+}
+
+.cal-num {
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.cal-mins {
+  font-size: 0.64rem;
+  color: var(--muted, #9CA3AF);
+  line-height: 1;
+}
+
+.cal-dots {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  justify-content: center;
+  margin-top: auto;
+}
+
+.cal-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.cal-dot.clean {
+  background: #34D399;
+}
+
+.cal-dot.breakthrough {
+  background: #FBBF24;
+}
+
+.cal-dot.stuck {
+  background: #F87171;
+}
+
+.outcome-bar-track {
+  display: flex;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg);
+  margin: 8px 0 10px;
+}
+
+.outcome-seg.clean {
+  background: #34D399;
+}
+
+.outcome-seg.breakthrough {
+  background: #FBBF24;
+}
+
+.outcome-seg.stuck {
+  background: #F87171;
+}
+
+.outcome-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  font-size: 0.78rem;
+  color: var(--muted, #9CA3AF);
+}
+
+.outcome-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pillar-bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pillar-bar-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--text);
+}
+
+.triage-score {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted, #9CA3AF);
+}
+
+.triage-card-weak {
+  border-left: 3px solid #F87171;
+}
+
+.triage-card-moderate {
+  border-left: 3px solid #FBBF24;
+}
+
+.triage-card-strong {
+  border-left: 3px solid #34D399;
+}
+
+.triage-stat-weak .stat-value {
+  color: #FCA5A5;
+}
+
+.triage-stat-mod .stat-value {
+  color: #FCD34D;
+}
+
+.triage-stat-strong .stat-value {
+  color: #6EE7B7;
+}
