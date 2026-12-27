@@ -1546,3 +1546,208 @@ html, body {
 .triage-stat-strong .stat-value {
   color: #6EE7B7;
 }
+
+/* Batch 2.5: Exam Mode (E1-E4) & Cepeda Datesheet Scheduler */
+.exam-profile-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.exam-profile-meta-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.exam-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exam-badge-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.exam-tasks-wrap {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+
+.exam-task-row {
+  padding: 8px 4px;
+}
+
+.exam-card-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.exam-day-group {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface, #111827);
+  padding: 10px 12px;
+}
+
+.exam-day-summary {
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  font-size: 0.88rem;
+  color: var(--text);
+}
+
+.exam-day-summary::-webkit-details-marker {
+  display: none;
+}
+
+.exam-pillar-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.exam-ptoggle {
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--muted, #9CA3AF);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.exam-ptoggle.active {
+  border-color: rgba(96, 165, 250, 0.75);
+  background: rgba(59, 130, 246, 0.16);
+  color: #BFDBFE;
+}
+
+.exam-ptoggle.active.done {
+  border-color: rgba(52, 211, 153, 0.7);
+  background: rgba(16, 185, 129, 0.16);
+  color: #A7F3D0;
+}
+
+.exam-sub-pillar {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.exam-sub-pillar:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.exam-sub-pillar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  margin-bottom: 4px;
+  color: var(--text);
+}
+
+.exam-date-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exam-date-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.exam-date-input {
+  width: auto;
+  min-width: 150px;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}
+
+.exam-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exam-tree-sub {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 8px 10px;
+}
+
+.exam-tree-summary {
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.exam-tree-summary::-webkit-details-marker {
+  display: none;
+}
+
+.exam-tree-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exam-tree-ch-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted, #9CA3AF);
+  margin-bottom: 4px;
+}
+
+.exam-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 4px;
+  font-size: 0.85rem;
+  color: var(--text);
+  cursor: pointer;
+}
