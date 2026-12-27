@@ -281,7 +281,7 @@ export async function renderErrorsView(state, dom) {
           ` : `
             ${cd.locked
               ? `<button type="button" class="btn btn-locked" data-locked-msg="${esc(cd.reason)}">${esc(cd.label)}</button>`
-              : `<button type="button" class="btn btn-primary" data-err-clean="${esc(err.id)}">${(err.cleanSolves || 0) === 1 ? 'Solved Clean (2/2)' : 'Solved Clean (1/2)'}</button>`
+              : `<button type="button" class="btn btn-primary" data-err-clean="${esc(err.id)}">${(err.cleanSolves || 0) === 1 ? 'Retire (2nd Clean)' : 'Log 1st Clean'}</button>`
             }
             <button type="button" class="btn btn-danger" data-err-relapse="${esc(err.id)}">Missed Again</button>
           `}
@@ -296,7 +296,8 @@ export async function renderErrorsView(state, dom) {
   }
   html += `</div>`;
   dom.elMain.innerHTML = html;
-    }
+}
+
 function applyModePlaceholders(subjectId) {
   const sub = pickerCache.subjects.find((s) => s.id === subjectId);
   const ph = MODE_PLACEHOLDERS[sub?.mode] || MODE_PLACEHOLDERS.conceptual;
@@ -638,4 +639,4 @@ export async function handleErrorClick(e, state, openModal, showToast, render) {
   }
 
   return false;
-      }
+}
