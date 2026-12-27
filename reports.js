@@ -252,7 +252,7 @@ function buildCalendarHtml(state, scopedSessions, subMap, chMap, topMap) {
       <button type="button" class="cal-cell ${daySess.length ? 'has-data' : ''} ${isToday ? 'today' : ''} ${isSel ? 'selected' : ''}" data-cal-day="${esc(key)}">
         <span class="cal-num">${day}</span>
         ${daySess.length ? `
-          <span class="cal-mins">${mins > 0 ? `${mins}m` : '<1m'}</span>
+          <span class="cal-mins">${mins > 0 ? `${mins}m` : '&lt;1m'}</span>
           <span class="cal-dots">
             ${c.clean ? '<i class="cal-dot clean"></i>' : ''}
             ${c.breakthrough ? '<i class="cal-dot breakthrough"></i>' : ''}
@@ -880,6 +880,7 @@ export function handleReportsClick(e, state, render) {
 
   const subViewBtn = e.target.closest('[data-open-subview]');
   if (subViewBtn) {
+    state.returnContext = null;
     state.syllabusSubView = subViewBtn.dataset.openSubview;
     render();
     return true;
@@ -971,6 +972,9 @@ export function handleReportsClick(e, state, render) {
 
   const openTop = e.target.closest('[data-rep-open-topic]');
   if (openTop) {
+    state.returnContext = state.syllabusSubView
+      ? { subView: state.syllabusSubView, kind: 'topic', topicId: openTop.dataset.repOpenTopic }
+      : null;
     state.syllabusSubView = null;
     state.tab = 'syllabus';
     state.subjectId = openTop.dataset.repSub;
@@ -982,6 +986,9 @@ export function handleReportsClick(e, state, render) {
 
   const openCh = e.target.closest('[data-rep-open-chapter]');
   if (openCh) {
+    state.returnContext = state.syllabusSubView
+      ? { subView: state.syllabusSubView, kind: 'chapter', chapterId: openCh.dataset.repOpenChapter }
+      : null;
     state.syllabusSubView = null;
     state.tab = 'syllabus';
     state.subjectId = openCh.dataset.repSub;
