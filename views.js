@@ -156,13 +156,7 @@ export async function renderView(state, dom) {
   if (state.tab === 'syllabus') {
     if (state.syllabusSubView === 'reports') return renderReportsView(state, dom);
     if (state.syllabusSubView === 'triage') {
-      if (state.triageTab === 'planner') {
-        dom.elBack.classList.remove('hidden');
-        dom.elAction.classList.add('hidden');
-        dom.elTitle.textContent = 'Exam Planner';
-        dom.elSub.textContent = 'Academics · E1–E4 + Cepeda Datesheet';
-        return renderExamPlannerView(state, dom);
-      }
+      if (state.triageTab === 'planner') return renderExamPlannerView(state, dom);
       return renderTriageView(state, dom);
     }
     if (state.topicId) return renderTopicView(state, dom);
@@ -667,7 +661,7 @@ async function renderSettingsView(dom) {
         [DONE] Patch 2D: Camera Capture, Note Photos & Stuck Outcome Gate<br/>
         [DONE] Pass 3: Offline FSRS-5 & Blind Interleaved Review (Scoped & Full)<br/>
         [DONE] Custom Upgrades: Error Split, Session Calendar/Reports & Readiness Audit<br/>
-        [DONE] Exam Mode: E1–E4 Pillars, Isolated Profiles & Cepeda Datesheet Scheduler<br/>
+        [DONE] Exam Mode: Plans Hub, E1–E4 Pillars & Cepeda Datesheet Scheduler<br/>
         [NEXT] Pass 5: Gemini BYOK AI (Pillar Override, OCR, Problem Finder & Critic)<br/>
         [NEXT] Pass 4: Standalone Offline PWA Install
       </p>
