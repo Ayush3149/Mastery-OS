@@ -348,7 +348,8 @@ export async function renderReviewView(state, dom) {
     ${pool.catSubs.length > 0 ? `
       <div class="field" style="margin-bottom:10px;">
         <select id="rev-subject-filter" class="select">
-          <option value="all" ${pool.effectiveSub === 'all' ? 'selected' : ''}>All Subjects (${allSubsDue} due)</option>${pool.catSubs.map((s) => {
+          <option value="all" ${pool.effectiveSub === 'all' ? 'selected' : ''}>All Subjects (${allSubsDue} due)</option>
+          ${pool.catSubs.map((s) => {
             const c = pool.subDueCounts[s.id] || { topics: 0, errors: 0 };
             const cnt = countByReviewType(c.topics, c.errors, rType);
             return `<option value="${esc(s.id)}" ${pool.effectiveSub === s.id ? 'selected' : ''}>${esc(s.name)} (${cnt} due)</option>`;
@@ -360,7 +361,8 @@ export async function renderReviewView(state, dom) {
     ${pool.effectiveSub !== 'all' && pool.subChapters.length > 0 ? `
       <div class="field" style="margin-bottom:12px;">
         <select id="rev-chapter-filter" class="select">
-          <option value="all" ${pool.effectiveCh === 'all' ? 'selected' : ''}>All Chapters in${esc(pool.activeSubject?.name || 'Subject')} (${allChsDue} due)</option>${pool.subChapters.map((ch) => {
+          <option value="all" ${pool.effectiveCh === 'all' ? 'selected' : ''}>All Chapters in ${esc(pool.activeSubject?.name || 'Subject')} (${allChsDue} due)</option>
+          ${pool.subChapters.map((ch) => {
             const c = pool.chDueCounts[ch.id] || { topics: 0, errors: 0 };
             const cnt = countByReviewType(c.topics, c.errors, rType);
             return `<option value="${esc(ch.id)}" ${pool.effectiveCh === ch.id ? 'selected' : ''}>${esc(ch.name)} (${cnt} due)</option>`;
@@ -576,7 +578,7 @@ function renderActiveQueue(state, dom) {
           <div class="kbd-hint">Desktop shortcut: Space to reveal · 1–4 to grade</div>
         ` : `
           <div class="review-context-pill">
-            <strong>${esc(item.sub?.name \vert{}\vert{} 'Subject')}</strong> · ${esc(item.ch?.name || 'Chapter')}
+            <strong>${esc(item.sub?.name || 'Subject')}</strong> · ${esc(item.ch?.name || 'Chapter')}
           </div>
 
           <div class="notes-preview-list" style="margin-top:12px;">
@@ -611,4 +613,285 @@ function renderActiveQueue(state, dom) {
           <div class="fsrs-btn-grid">
             <button type="button" class="btn fsrs-btn fsrs-again" data-rev-rate="1">Again<span>${esc(prev[1])}</span></button>
             <button type="button" class="btn fsrs-btn fsrs-hard" data-rev-rate="2">Hard<span>${esc(prev[2])}</span></button>
-            <button type="button" class="btn fsrs-btn fsrs
+            <button type="button" class="btn fsrs-btn fsrs-good" data-rev-rate="3">Good<span>${esc(prev[3])}</span></button>
+            <button type="button" class="btn fsrs-btn fsrs-easy" data-rev-rate="4">Easy<span>${esc(prev[4])}</span></button>
+          </div>
+          <div class="kbd-hint">Keys: 1 Again · 2 Hard · 3 Good · 4 Easy</div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
+            <button type="button" class="btn-ghost-sm" data-rev-open-topic="${esc(item.topic.id)}" data-rev-sub="${esc(item.topic.subjectId)}" data-rev-ch="${esc(item.topic.chapterId)}">Open Topic</button>
+            <button type="button" class="btn-ghost-sm" data-rev-skip="1">Skip</button>
+          </div>
+        `}
+      </div>
+    `;
+  } else {
+    const err = item.err;
+    const cd = getErrorCooldown(err);
+    const hasPrompt = !!(err.question?.trim() || err.imageData);
+    const cleanLabel = (err.cleanSolves || 0) === 1 ? 'Retire (2nd Clean)' : 'Log 1st Clean';
+
+    html += `
+      <div class="card review-card">
+        <div class="card-top" style="margin-bottom:10px;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <span class="badge badge-danger">ERROR TRAP</span>
+            <span class="badge badge-warn">${err.cleanSolves || 0}/2 Clean</span>
+            ${(err.relapseCount || 0) > 0 ? `<span class="badge badge-danger">${err.relapseCount} Relapse${err.relapseCount === 1 ? '' : 's'}</span>` : ''}
+          </div>
+        </div>
+
+        ${hasPrompt ? `
+          ${err.question ? `<div class="err-block"><div class="err-label">Question / Source</div><div class="err-text">${esc(err.question)}</div></div>` : ''}
+          ${err.imageData ? `<img class="err-thumb" src="${err.imageData}" alt="Error photo" data-toggle-thumb="1" />` : ''}
+        ` : `
+          <div class="err-block">
+            <div class="err-label">Trap / What Fooled You</div>
+            <div class="err-text">${esc(err.trap)}</div>
+          </div>
+        `}
+
+        ${!q.revealed ? `
+          <div class="blind-mask-box" style="margin-top:12px;">
+            Subject, chapter, topic, and fix are hidden.<br/>
+            Diagnose the principle and solve it cold before revealing.
+          </div>
+          <button type="button" class="btn btn-primary" data-rev-reveal="1" style="margin-top:14px;">Reveal Diagnosis & Fix</button>
+          <div class="kbd-hint">Desktop shortcut: Space to reveal</div>
+        ` : `
+          <div class="review-context-pill" style="margin-top:12px;">
+            <strong>${esc(item.sub?.name || 'Subject')}</strong> · ${esc(item.ch?.name || 'Chapter')} · ${esc(item.topic?.name || 'Topic')}
+          </div>
+          <div style="margin-top:8px;">
+            <span class="badge">${esc(err.tag || 'Conceptual Gap')}</span>
+          </div>
+
+          ${hasPrompt ? `<div class="err-block" style="margin-top:10px;"><div class="err-label">Trap / What Fooled You</div><div class="err-text">${esc(err.trap)}</div></div>` : ''}
+          ${err.fix ? `<div class="err-block"><div class="err-label">Breakthrough / Fix</div><div class="fix-hidden-box" style="margin-top:4px;">${esc(err.fix)}</div></div>` : ''}
+
+          <div class="err-actions-row" style="margin-top:14px;">
+            ${cd.locked
+              ? `<button type="button" class="btn btn-locked" data-locked-msg="${esc(cd.reason)}">${esc(cd.label)}</button>`
+              : `<button type="button" class="btn btn-primary" data-rev-err-clean="${esc(err.id)}">${cleanLabel}</button>`
+            }
+            <button type="button" class="btn btn-danger" data-rev-err-relapse="${esc(err.id)}">Missed Again</button>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
+            ${item.topic ? `<button type="button" class="btn-ghost-sm" data-rev-open-topic="${esc(item.topic.id)}" data-rev-sub="${esc(item.topic.subjectId)}" data-rev-ch="${esc(item.topic.chapterId)}">Open Topic</button>` : '<span></span>'}
+            <button type="button" class="btn-ghost-sm" data-rev-skip="1">Skip</button>
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  dom.elMain.innerHTML = html;
+}
+
+export function handleReviewChange(e, state, render) {
+  if (e.target.id === 'rev-subject-filter') {
+    state.reviewSubjectFilter = e.target.value;
+    state.reviewChapterFilter = 'all';
+    render();
+    return true;
+  }
+  if (e.target.id === 'rev-chapter-filter') {
+    state.reviewChapterFilter = e.target.value;
+    render();
+    return true;
+  }
+  return false;
+}
+
+export async function handleReviewKeydown(e, state, showToast, render) {
+  if (state.tab !== 'review' || !state.reviewQueue || state.activeSession) return;
+  const q = state.reviewQueue;
+  if (q.index >= q.items.length) return;
+
+  const tag = (e.target?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+
+  if (!q.revealed && (e.code === 'Space' || e.key === 'Enter')) {
+    e.preventDefault();
+    q.revealed = true;
+    render();
+    return;
+  }
+
+  const current = q.items[q.index];
+  if (q.revealed && current?.kind === 'topic' && ['1', '2', '3', '4'].includes(e.key)) {
+    e.preventDefault();
+    await gradeCurrentTopic(Number(e.key), state, showToast, render);
+  }
+}
+
+export async function handleReviewClick(e, state, showToast, render) {
+  const catBtn = e.target.closest('[data-rev-cat]');
+  if (catBtn) {
+    state.reviewCategory = catBtn.dataset.revCat;
+    state.reviewSubjectFilter = 'all';
+    state.reviewChapterFilter = 'all';
+    render();
+    return true;
+  }
+
+  const typeBtn = e.target.closest('[data-rev-type]');
+  if (typeBtn) {
+    state.reviewType = typeBtn.dataset.revType;
+    render();
+    return true;
+  }
+
+  if (e.target.closest('[data-rev-clear-scope]')) {
+    state.reviewSubjectFilter = 'all';
+    state.reviewChapterFilter = 'all';
+    render();
+    return true;
+  }
+
+  if (e.target.closest('[data-locked-msg]')) {
+    return false;
+  }
+
+  const singleErrBtn = e.target.closest('[data-rev-single-err]');
+  if (singleErrBtn) {
+    const err = await getOne('errors', singleErrBtn.dataset.revSingleErr);
+    if (!err || err.archived) {
+      showToast('This error is already retired.');
+      render();
+      return true;
+    }
+    const cd = getErrorCooldown(err);
+    if (cd.locked) {
+      showToast(cd.reason);
+      return true;
+    }
+    const [sub, ch, topic] = await Promise.all([
+      getOne('subjects', err.subjectId),
+      getOne('chapters', err.chapterId),
+      getOne('topics', err.topicId)
+    ]);
+    state.reviewQueue = {
+      items: [{ kind: 'error', id: err.id, err, sub, ch, topic, requeued: false }],
+      index: 0,
+      revealed: false,
+      isPracticeAhead: false,
+      scopeLabel: sub ? `${sub.name}${ch ? ` · ${ch.name}` : ''}` : '',
+      stats: { topicsGraded: 0, errorsClean: 0, errorsRetired: 0, relapses: 0, requeued: 0 }
+    };
+    render();
+    return true;
+  }
+
+  const openTop = e.target.closest('[data-rev-open-topic]');
+  if (openTop) {
+    state.reviewQueue = null;
+    state.tab = 'syllabus';
+    state.subjectId = openTop.dataset.revSub;
+    state.chapterId = openTop.dataset.revCh;
+    state.topicId = openTop.dataset.revOpenTopic;
+    render();
+    return true;
+  }
+
+  const startBtn = e.target.closest('[data-rev-start]');
+  if (startBtn) {
+    const mode = startBtn.dataset.revStart;
+    const cat = state.reviewCategory || 'all';
+    const rType = state.reviewType || 'mixed';
+    const pool = await gatherReviewPool(
+      cat,
+      state.reviewSubjectFilter || 'all',
+      state.reviewChapterFilter || 'all'
+    );
+
+    let items = [];
+    if (mode === 'ahead') {
+      items = shuffle(pool.eligibleTopics);
+    } else {
+      if (rType !== 'errors') items.push(...pool.dueTopics);
+      if (rType !== 'topics') items.push(...pool.dueErrors);
+      items = shuffle(items);
+    }
+
+    if (!items.length) {
+      showToast('Nothing due in this filter right now.');
+      return true;
+    }
+
+    state.reviewQueue = {
+      items,
+      index: 0,
+      revealed: false,
+      isPracticeAhead: mode === 'ahead',
+      scopeLabel: pool.scopeLabel,
+      stats: { topicsGraded: 0, errorsClean: 0, errorsRetired: 0, relapses: 0, requeued: 0 }
+    };
+    render();
+    return true;
+  }
+
+  if (e.target.closest('[data-rev-finish]')) {
+    state.reviewQueue = null;
+    render();
+    return true;
+  }
+
+  const q = state.reviewQueue;
+  if (!q) return false;
+
+  const thumb = e.target.closest('[data-toggle-thumb]');
+  if (thumb) {
+    thumb.classList.toggle('expanded');
+    return true;
+  }
+
+  if (e.target.closest('[data-rev-reveal]')) {
+    q.revealed = true;
+    render();
+    return true;
+  }
+
+  if (e.target.closest('[data-rev-skip]')) {
+    q.index++;
+    q.revealed = false;
+    render();
+    return true;
+  }
+
+  const rateBtn = e.target.closest('[data-rev-rate]');
+  if (rateBtn) {
+    await gradeCurrentTopic(Number(rateBtn.dataset.revRate), state, showToast, render);
+    return true;
+  }
+
+  const cleanBtn = e.target.closest('[data-rev-err-clean]');
+  if (cleanBtn) {
+    const errId = cleanBtn.dataset.revErrClean;
+    const before = await getOne('errors', errId);
+    const wasOne = (before?.cleanSolves || 0) === 1;
+    const ok = await applyErrorAction(errId, 'clean', showToast);
+    if (ok) {
+      q.stats.errorsClean++;
+      if (wasOne) q.stats.errorsRetired++;
+      q.index++;
+      q.revealed = false;
+      render();
+    }
+    return true;
+  }
+
+  const relapseBtn = e.target.closest('[data-rev-err-relapse]');
+  if (relapseBtn) {
+    const ok = await applyErrorAction(relapseBtn.dataset.revErrRelapse, 'relapse', showToast);
+    if (ok) {
+      q.stats.relapses++;
+      q.index++;
+      q.revealed = false;
+      render();
+    }
+    return true;
+  }
+
+  return false;
+}
