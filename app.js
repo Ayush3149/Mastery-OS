@@ -44,7 +44,7 @@ import {
   handleNotesModalChange,
   handleNotesModalSubmit
 } from './notes.js';
-import { handleReviewClick, handleReviewKeydown } from './review.js';
+import { handleReviewClick, handleReviewChange, handleReviewKeydown } from './review.js';
 
 const state = {
   tab: 'syllabus',
@@ -59,6 +59,8 @@ const state = {
   errorSubjectFilter: 'all',
   reviewCategory: 'all',
   reviewType: 'mixed',
+  reviewSubjectFilter: 'all',
+  reviewChapterFilter: 'all',
   reviewQueue: null
 };
 
@@ -590,6 +592,7 @@ dom.elMain.addEventListener('click', async (e) => {
 
 dom.elMain.addEventListener('change', async (e) => {
   if (handleSessionChange(e, state)) return;
+  if (handleReviewChange(e, state, render)) return;
 
   if (e.target.id === 'err-subject-filter') {
     state.errorSubjectFilter = e.target.value;
@@ -674,6 +677,8 @@ dom.elMain.addEventListener('change', async (e) => {
       state.chapterId = null;
       state.topicId = null;
       state.reviewQueue = null;
+      state.reviewSubjectFilter = 'all';
+      state.reviewChapterFilter = 'all';
       showToast('Backup restored successfully');
       render();
     } catch (err) {
