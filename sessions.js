@@ -240,7 +240,8 @@ function durationFieldLabel(pillarKey) {
   }
   return 'Session Timer Mode';
 }
-  export async function showStartSessionModal(topicId, openModal, showToast) {
+
+export async function showStartSessionModal(topicId, openModal, showToast) {
   const topic = await getOne('topics', topicId);
   if (!topic) return;
   const [subject, chapter, topicErrors] = await Promise.all([
@@ -628,8 +629,9 @@ export function startSessionTicker(state) {
   acquireWakeLock(state.activeSession);
   updateSessionClockUI(state);
   tickTimer = setInterval(() => updateSessionClockUI(state), 500);
-  }
-      function syncChecklistOutcomeUI(sess) {
+}
+
+function syncChecklistOutcomeUI(sess) {
   const card = document.getElementById('sess-checklist-card');
   if (!card) return;
   const isStuck = sess.outcome === 'stuck';
@@ -674,7 +676,7 @@ export async function showSessionTopicErrorsModal(state, openModal) {
     html += `<div class="card-list">`;
     for (const err of activeErrs) {
       const cd = getErrorCooldown(err);
-      const cleanLabel = (err.cleanSolves || 0) === 1 ? 'Solved Clean (2/2)' : 'Solved Clean (1/2)';
+      const cleanLabel = (err.cleanSolves || 0) === 1 ? 'Retire (2nd Clean)' : 'Log 1st Clean';
       html += `
         <div class="card">
           <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
@@ -1069,4 +1071,4 @@ export async function handleSessionClick(e, state, showToast, render) {
   }
 
   return false;
-  }
+}
