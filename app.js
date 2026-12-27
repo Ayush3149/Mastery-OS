@@ -47,6 +47,7 @@ import {
 import { handleReviewClick, handleReviewChange, handleReviewKeydown } from './review.js';
 import { handleReportsClick, handleReportsChange, toLocalDateKey } from './reports.js';
 import {
+  openNewExamDraft,
   handleExamsClick,
   handleExamsChange,
   handleExamsInput,
@@ -87,6 +88,7 @@ const state = {
   triageLevel: 'chapters',
   triageTier: 'all',
   activeExamId: null,
+  examListTab: 'active',
   examViewTab: 'schedule',
   examTopicSubFilter: 'all',
   examTopicTierFilter: 'all',
@@ -215,6 +217,12 @@ async function deleteSubjectCascade(subjectId) {
 dom.elBack.addEventListener('click', () => {
   if (state.activeSession) return;
   if (state.syllabusSubView) {
+    if (state.syllabusSubView === 'triage' && state.triageTab === 'planner' && (state.examDraft?.isNew || state.activeExamId)) {
+      state.examDraft = null;
+      state.activeExamId = null;
+      state.examViewTab = 'schedule';
+      return render();
+    }
     state.syllabusSubView = null;
     state.returnContext = null;
     state.examDraft = null;
@@ -250,6 +258,10 @@ dom.elAction.addEventListener('click', () => {
   if (act === 'add-subject') showAddSubjectModal();
   if (act === 'add-chapter') showAddChapterModal();
   if (act === 'add-topic') showAddTopicModal();
+  if (act === 'new-exam') {
+    openNewExamDraft(state);
+    render();
+  }
   if (act === 'add-error') {
     const subId = state.errorSubjectFilter !== 'all' ? state.errorSubjectFilter : null;
     showAddErrorModal(openModal, showToast, { subjectId: subId, category: state.errorCategory });
@@ -276,6 +288,7 @@ dom.elNav.addEventListener('click', (e) => {
   state.returnContext = null;
   if (target === 'syllabus' && state.tab === 'syllabus') {
     state.syllabusSubView = null;
+    state.activeExamId = null;
     state.examDraft = null;
     state.subjectId = null;
     state.chapterId = null;
@@ -776,6 +789,7 @@ dom.elMain.addEventListener('change', async (e) => {
       state.errorSubjectFilter = 'all';
       state.triageSubject = 'all';
       state.activeExamId = null;
+      state.examListTab = 'active';
       state.examDraft = null;
       showToast('Backup restored successfully');
       render();
