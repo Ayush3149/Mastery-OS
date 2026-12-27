@@ -56,7 +56,7 @@ function getPeriodRange(period, offset = 0) {
   const todayEnd = todayStart + DAY_MS - 1;
 
   if (period === 'weekly') {
-    const dayIdx = (now.getDay() + 6) % 7; // Mon=0 .. Sun=6
+    const dayIdx = (now.getDay() + 6) % 7;
     const startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayIdx + offset * 7);
     const endDate = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + 6, 23, 59, 59, 999);
     const fmt = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -90,7 +90,6 @@ function getPeriodRange(period, offset = 0) {
     };
   }
 
-  // monthly
   const startDate = new Date(now.getFullYear(), now.getMonth() + offset, 1, 0, 0, 0, 0);
   const endDate = new Date(startDate.getFullYear(), startDate.getMonth() + 1, 0, 23, 59, 59, 999);
   const totalDays = endDate.getDate();
@@ -374,7 +373,6 @@ function buildReportsHtml(state, scopedSubs, scopedChs, scopedTopics, scopedErro
     ? (range.elapsedDays >= 7 ? totalMins / (range.elapsedDays / 7) : totalMins)
     : 0;
 
-  // Time per pillar
   const pillarOrder = ['p1', 'p2', 'p3', 'p4', 'p5', 'custom'];
   const pillarLabels = { p1: 'P1 · Foundation', p2: 'P2 · Application', p3: 'P3 · Struggle', p4: 'P4 · Spaced Review', p5: 'P5 · Synthesis', custom: 'Custom Milestones' };
   const pillarSec = { p1: 0, p2: 0, p3: 0, p4: 0, p5: 0, custom: 0 };
@@ -383,7 +381,6 @@ function buildReportsHtml(state, scopedSubs, scopedChs, scopedTopics, scopedErro
     pillarSec[key] += s.durationSec || 0;
   }
 
-  // Syllabus delta gained in this period via checkDates & masteredAt
   const errCountsByTopic = {};
   for (const e of scopedErrors) {
     if (!e.archived) errCountsByTopic[e.topicId] = (errCountsByTopic[e.topicId] || 0) + 1;
@@ -594,9 +591,9 @@ function buildReportsHtml(state, scopedSubs, scopedChs, scopedTopics, scopedErro
   return html;
 }
 
-// ---------- EXAM TRIAGE MODE ----------
+// ---------- EXAM TRIAGE MODE (Academics Only) ----------
 
-function evaluateTopicTriage(topic, sub, ch, topicErrs, topicSess) {
+export function evaluateTopicTriage(topic, sub, ch, topicErrs, topicSess) {
   const activeErrs = topicErrs.filter((e) => !e.archived);
   const activeErrCount = activeErrs.length;
   const totalRelapses = activeErrs.reduce((sum, e) => sum + (e.relapseCount || 0), 0);
@@ -646,7 +643,6 @@ function evaluateTopicTriage(topic, sub, ch, topicErrs, topicSess) {
 }
 
 export async function renderTriageView(state, dom) {
-  const cat = state.triageCategory || 'academics';
   const level = state.triageLevel === 'topics' ? 'topics' : 'chapters';
   const tierFilter = state.triageTier || 'all';
 
@@ -658,12 +654,13 @@ export async function renderTriageView(state, dom) {
     getAll('sessions')
   ]);
 
-  const subMap = Object.fromEntries(subjects.map((s) => [s.id, s]));
+  // Exam Triage is strictly Academics only
+  const acadSubs = subjects.filter((s) => subjectCategory(s) === 'academics');
+  const acadSubIds = new Set(acadSubs.map((s) => s.id));
+  const subMap = Object.fromEntries(acadSubs.map((s) => [s.id, s]));
   const chMap = Object.fromEntries(chapters.map((c) => [c.id, c]));
 
-  const catSubs = subjects.filter((s) => cat === 'all' || subjectCategory(s) === cat);
-  const catSubIds = new Set(catSubs.map((s) => s.id));
-  const subFilter = (state.triageSubject && state.triageSubject !== 'all' && catSubIds.has(state.triageSubject))
+  const subFilter = (state.triageSubject && state.triageSubject !== 'all' && acadSubIds.has(state.triageSubject))
     ? state.triageSubject
     : 'all';
   state.triageSubject = subFilter;
@@ -679,12 +676,12 @@ export async function renderTriageView(state, dom) {
     sessByTopic[s.topicId].push(s);
   }
 
-  const scopedTopics = topics.filter((t) => catSubIds.has(t.subjectId) && (subFilter === 'all' || t.subjectId === subFilter));
+  const scopedTopics = topics.filter((t) => acadSubIds.has(t.subjectId) && (subFilter === 'all' || t.subjectId === subFilter));
   const topicEvals = scopedTopics
     .filter((t) => subMap[t.subjectId])
     .map((t) => evaluateTopicTriage(t, subMap[t.subjectId], chMap[t.chapterId], errsByTopic[t.id] || [], sessByTopic[t.id] || []));
 
-  const scopedChs = chapters.filter((c) => catSubIds.has(c.subjectId) && (subFilter === 'all' || c.subjectId === subFilter));
+  const scopedChs = chapters.filter((c) => acadSubIds.has(c.subjectId) && (subFilter === 'all' || c.subjectId === subFilter));
   const chapterEvals = scopedChs
     .filter((c) => subMap[c.subjectId])
     .map((ch) => {
@@ -749,9 +746,14 @@ export async function renderTriageView(state, dom) {
   dom.elBack.classList.remove('hidden');
   dom.elAction.classList.add('hidden');
   dom.elTitle.textContent = 'Exam Triage';
-  dom.elSub.textContent = 'Weakest-First Readiness Audit';
+  dom.elSub.textContent = 'Academics Only · Readiness Audit';
 
   let html = `
+    <div class="pill-row">
+      <button type="button" class="filter-pill active" data-tri-tab="audit">Readiness Audit</button>
+      <button type="button" class="filter-pill" data-tri-tab="planner">Exam Planner (E1–E4)</button>
+    </div>
+
     <div class="stats-strip">
       <div class="stat-box triage-stat-weak">
         <div class="stat-value">${weakItems.length}</div>
@@ -768,21 +770,15 @@ export async function renderTriageView(state, dom) {
     </div>
 
     <div class="pill-row">
-      <button type="button" class="filter-pill ${cat === 'academics' ? 'active' : ''}" data-tri-cat="academics">Academics</button>
-      <button type="button" class="filter-pill ${cat === 'personal' ? 'active' : ''}" data-tri-cat="personal">Personal</button>
-      <button type="button" class="filter-pill ${cat === 'all' ? 'active' : ''}" data-tri-cat="all">All</button>
-    </div>
-
-    <div class="pill-row">
       <button type="button" class="filter-pill ${level === 'chapters' ? 'active' : ''}" data-tri-level="chapters">By Chapter (${chapterEvals.length})</button>
       <button type="button" class="filter-pill ${level === 'topics' ? 'active' : ''}" data-tri-level="topics">By Topic (${topicEvals.length})</button>
     </div>
 
-    ${catSubs.length > 0 ? `
+    ${acadSubs.length > 0 ? `
       <div class="field" style="margin-bottom:10px;">
         <select id="triage-subject-filter" class="select">
-          <option value="all" ${subFilter === 'all' ? 'selected' : ''}>All Subjects</option>
-          ${catSubs.map((s) => `<option value="${esc(s.id)}" ${subFilter === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+          <option value="all" ${subFilter === 'all' ? 'selected' : ''}>All Academic Subjects</option>
+          ${acadSubs.map((s) => `<option value="${esc(s.id)}" ${subFilter === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
         </select>
       </div>
     ` : ''}
@@ -800,7 +796,7 @@ export async function renderTriageView(state, dom) {
       <div class="empty-state">
         <h2>Nothing in This Tier</h2>
         <p>${activeItems.length === 0
-          ? 'Add subjects, chapters, and topics in your syllabus to populate Exam Triage.'
+          ? 'Add Academic subjects, chapters, and topics in your syllabus to populate Exam Triage.'
           : 'Switch tier filters above to inspect other readiness groups.'}</p>
       </div>
     `;
@@ -878,6 +874,14 @@ export function handleReportsClick(e, state, render) {
     return false;
   }
 
+  const triTab = e.target.closest('[data-tri-tab]');
+  if (triTab) {
+    state.triageTab = triTab.dataset.triTab;
+    if (state.triageTab !== 'planner') state.examDraft = null;
+    render();
+    return true;
+  }
+
   const subViewBtn = e.target.closest('[data-open-subview]');
   if (subViewBtn) {
     state.returnContext = null;
@@ -944,14 +948,6 @@ export function handleReportsClick(e, state, render) {
 
   if (e.target.closest('[data-rep-offset-reset]')) {
     state.reportOffset = 0;
-    render();
-    return true;
-  }
-
-  const triCat = e.target.closest('[data-tri-cat]');
-  if (triCat) {
-    state.triageCategory = triCat.dataset.triCat;
-    state.triageSubject = 'all';
     render();
     return true;
   }
