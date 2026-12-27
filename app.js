@@ -45,23 +45,39 @@ import {
   handleNotesModalSubmit
 } from './notes.js';
 import { handleReviewClick, handleReviewChange, handleReviewKeydown } from './review.js';
+import { handleReportsClick, handleReportsChange, toLocalDateKey } from './reports.js';
+
+const nowInit = new Date();
 
 const state = {
   tab: 'syllabus',
   syllabusCategory: 'academics',
+  syllabusSubView: null,
   subjectId: null,
   chapterId: null,
   topicId: null,
   openPillars: {},
   statModal: null,
   activeSession: null,
+  errorCategory: 'academics',
   errorFilter: 'active',
   errorSubjectFilter: 'all',
   reviewCategory: 'all',
   reviewType: 'mixed',
   reviewSubjectFilter: 'all',
   reviewChapterFilter: 'all',
-  reviewQueue: null
+  reviewQueue: null,
+  reportTab: 'calendar',
+  reportCategory: 'all',
+  reportPeriod: 'weekly',
+  reportOffset: 0,
+  reportCalYear: nowInit.getFullYear(),
+  reportCalMonth: nowInit.getMonth(),
+  reportSelectedDate: toLocalDateKey(nowInit.getTime()),
+  triageCategory: 'academics',
+  triageSubject: 'all',
+  triageLevel: 'chapters',
+  triageTier: 'all'
 };
 
 const dom = {
@@ -185,6 +201,10 @@ async function deleteSubjectCascade(subjectId) {
 
 dom.elBack.addEventListener('click', () => {
   if (state.activeSession) return;
+  if (state.syllabusSubView) {
+    state.syllabusSubView = null;
+    return render();
+  }
   if (state.topicId) state.topicId = null;
   else if (state.chapterId) state.chapterId = null;
   else if (state.subjectId) state.subjectId = null;
@@ -198,7 +218,7 @@ dom.elAction.addEventListener('click', () => {
   if (act === 'add-topic') showAddTopicModal();
   if (act === 'add-error') {
     const subId = state.errorSubjectFilter !== 'all' ? state.errorSubjectFilter : null;
-    showAddErrorModal(openModal, showToast, { subjectId: subId });
+    showAddErrorModal(openModal, showToast, { subjectId: subId, category: state.errorCategory });
   }
   if (act === 'add-error-session' && state.activeSession) {
     showAddErrorModal(openModal, showToast, { topicId: state.activeSession.topicId });
@@ -220,6 +240,7 @@ dom.elNav.addEventListener('click', (e) => {
   }
   const target = btn.dataset.tab;
   if (target === 'syllabus' && state.tab === 'syllabus') {
+    state.syllabusSubView = null;
     state.subjectId = null;
     state.chapterId = null;
     state.topicId = null;
@@ -278,6 +299,7 @@ elModalBody.addEventListener('click', async (e) => {
 
   const jumpTop = e.target.closest('[data-jump-topic]');
   if (jumpTop) {
+    state.syllabusSubView = null;
     state.tab = 'syllabus';
     state.subjectId = jumpTop.dataset.jumpSub;
     state.chapterId = jumpTop.dataset.jumpCh;
@@ -392,6 +414,7 @@ dom.elMain.addEventListener('click', async (e) => {
   }
 
   if (await handleSessionClick(e, state, showToast, render)) return;
+  if (handleReportsClick(e, state, render)) return;
   if (await handleReviewClick(e, state, showToast, render)) return;
   if (await handleErrorClick(e, state, openModal, showToast, render)) return;
 
@@ -476,7 +499,10 @@ dom.elMain.addEventListener('click', async (e) => {
 
   const jumpErr = e.target.closest('[data-jump-errors]');
   if (jumpErr) {
-    state.errorSubjectFilter = jumpErr.dataset.jumpErrors;
+    const subId = jumpErr.dataset.jumpErrors;
+    const sub = await getOne('subjects', subId);
+    state.errorCategory = subjectCategory(sub);
+    state.errorSubjectFilter = subId;
     state.errorFilter = 'active';
     state.tab = 'errors';
     return render();
@@ -592,6 +618,7 @@ dom.elMain.addEventListener('click', async (e) => {
 
 dom.elMain.addEventListener('change', async (e) => {
   if (handleSessionChange(e, state)) return;
+  if (handleReportsChange(e, state, render)) return;
   if (handleReviewChange(e, state, render)) return;
 
   if (e.target.id === 'err-subject-filter') {
@@ -673,12 +700,15 @@ dom.elMain.addEventListener('change', async (e) => {
     try {
       const text = await file.text();
       await importDatabase(JSON.parse(text));
+      state.syllabusSubView = null;
       state.subjectId = null;
       state.chapterId = null;
       state.topicId = null;
       state.reviewQueue = null;
       state.reviewSubjectFilter = 'all';
       state.reviewChapterFilter = 'all';
+      state.errorSubjectFilter = 'all';
+      state.triageSubject = 'all';
       showToast('Backup restored successfully');
       render();
     } catch (err) {
