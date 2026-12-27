@@ -4,6 +4,8 @@ import { getErrorCooldown, applyErrorAction } from './errors.js';
 import { getNoteMeta } from './notes.js';
 import { scheduleFSRS, previewIntervals, getRetrievability, isCardDue, formatInterval } from './fsrs.js';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 function esc(str = '') {
   return String(str)
     .replaceAll('&', '&amp;')
@@ -11,6 +13,12 @@ function esc(str = '') {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function truncate(str = '', max = 76) {
+  const clean = String(str).replace(/\s+/g, ' ').trim();
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1)}…`;
 }
 
 function subjectCategory(sub) {
@@ -31,6 +39,40 @@ function isTopicEligible(topic, sub, ev) {
   if (topic.fsrs) return true;
   if (ev.isCustom) return ev.stages[0].done > 0;
   return ev.clearedCore;
+}
+
+function formatDueStatus(card, now = Date.now()) {
+  if (!card) {
+    return { text: 'New · Ready', cls: 'badge-conceptual', priority: 2, sortDue: 0, isRetestSoon: false };
+  }
+  const remMs = (card.due || 0) - now;
+  if (remMs <= 0) {
+    return card.intervalDays === 0
+      ? { text: 'Re-test Due', cls: 'badge-danger', priority: 0, sortDue: card.due || 0, isRetestSoon: false }
+      : { text: 'Due Now', cls: 'badge-warn', priority: 0, sortDue: card.due || 0, isRetestSoon: false };
+  }
+  if (remMs < 60 * 60 * 1000) {
+    const mins = Math.max(1, Math.ceil(remMs / 60000));
+    if (mins >= 60) {
+      return { text: 'In 1h', cls: 'badge-warn', priority: 3, sortDue: card.due, isRetestSoon: false };
+    }
+    const prefix = card.intervalDays === 0 ? 'Re-test in' : 'In';
+    return { text: `${prefix} ${mins}m`, cls: 'badge-danger', priority: 1, sortDue: card.due, isRetestSoon: true };
+  }
+  if (remMs < DAY_MS) {
+    const hrs = Math.floor(remMs / 3600000);
+    const mins = Math.ceil((remMs % 3600000) / 60000);
+    if (mins === 60) {
+      if (hrs + 1 >= 24) {
+        return { text: 'In 1d', cls: 'badge-success', priority: 4, sortDue: card.due, isRetestSoon: false };
+      }
+      return { text: `In ${hrs + 1}h`, cls: 'badge-warn', priority: 3, sortDue: card.due, isRetestSoon: false };
+    }
+    const label = hrs > 0 && mins > 0 ? `${hrs}h ${mins}m` : `${Math.max(1, hrs)}h`;
+    return { text: `In ${label}`, cls: 'badge-warn', priority: 3, sortDue: card.due, isRetestSoon: false };
+  }
+  const daysLeft = Math.max(1, Math.round(remMs / DAY_MS));
+  return { text: `In ${formatInterval(daysLeft)}`, cls: 'badge-success', priority: 4, sortDue: card.due, isRetestSoon: false };
 }
 
 async function gatherReviewPool(categoryFilter = 'all') {
@@ -58,6 +100,7 @@ async function gatherReviewPool(categoryFilter = 'all') {
   const now = Date.now();
   const eligibleTopics = [];
   const dueTopics = [];
+  let retestSoonCount = 0;
 
   for (const t of topics) {
     if (!inCat(t.subjectId)) continue;
@@ -66,6 +109,9 @@ async function gatherReviewPool(categoryFilter = 'all') {
     const ev = getTopicEvaluation(t, sub.mode, errCountsByTopic[t.id] || 0);
     if (!isTopicEligible(t, sub, ev)) continue;
 
+    const status = formatDueStatus(t.fsrs, now);
+    if (status.isRetestSoon) retestSoonCount++;
+
     const item = {
       kind: 'topic',
       id: t.id,
@@ -73,6 +119,7 @@ async function gatherReviewPool(categoryFilter = 'all') {
       sub,
       ch: chMap[t.chapterId],
       ev,
+      status,
       isNew: !t.fsrs,
       isDue: isCardDue(t.fsrs, now),
       requeued: false
@@ -82,25 +129,28 @@ async function gatherReviewPool(categoryFilter = 'all') {
   }
 
   const dueErrors = [];
-  let lockedErrorCount = 0;
+  const lockedErrors = [];
 
   for (const err of errors) {
     if (err.archived || !inCat(err.subjectId)) continue;
     const cd = getErrorCooldown(err);
-    if (cd.locked) {
-      lockedErrorCount++;
-      continue;
-    }
-    dueErrors.push({
+    const entry = {
       kind: 'error',
       id: err.id,
       err,
       sub: subMap[err.subjectId],
       ch: chMap[err.chapterId],
       topic: topMap[err.topicId],
+      cd,
+      unlockAt: (err.lastCleanAt || err.lastSolvedAt || 0) + DAY_MS,
       requeued: false
-    });
+    };
+    if (cd.locked) lockedErrors.push(entry);
+    else dueErrors.push(entry);
   }
+
+  dueErrors.sort((a, b) => (b.err.relapseCount || 0) - (a.err.relapseCount || 0) || (b.err.createdAt || 0) - (a.err.createdAt || 0));
+  lockedErrors.sort((a, b) => a.unlockAt - b.unlockAt);
 
   const trackedWithR = eligibleTopics
     .map((x) => getRetrievability(x.topic.fsrs, now))
@@ -112,8 +162,10 @@ async function gatherReviewPool(categoryFilter = 'all') {
   return {
     eligibleTopics,
     dueTopics,
+    retestSoonCount,
     dueErrors,
-    lockedErrorCount,
+    lockedErrors,
+    lockedErrorCount: lockedErrors.length,
     avgRetention
   };
 }
@@ -153,8 +205,23 @@ export async function renderReviewView(state, dom) {
   const rType = state.reviewType || 'mixed';
   const pool = await gatherReviewPool(cat);
 
-  const selectedDueCount = (rType === 'errors' ? 0 : pool.dueTopics.length)
-    + (rType === 'topics' ? 0 : pool.dueErrors.length);
+  const tDue = pool.dueTopics.length;
+  const eDue = pool.dueErrors.length;
+  const selectedDueCount = (rType === 'errors' ? 0 : tDue) + (rType === 'topics' ? 0 : eDue);
+
+  let cardTitle = 'Mixed Interleaved Review';
+  let cardDesc = 'Shuffles due topics and active error traps across subjects with headers hidden until you tap Reveal—forcing cold diagnosis instead of chapter guessing.';
+  let startBtnLabel = `Start Mixed Review (${tDue} Topic${tDue === 1 ? '' : 's'} + ${eDue} Error${eDue === 1 ? '' : 's'})`;
+
+  if (rType === 'topics') {
+    cardTitle = 'Topic Recall Session';
+    cardDesc = 'Tests due topics across subjects with subject, chapter, and notes hidden until you tap Reveal. Grade recall with FSRS-5.';
+    startBtnLabel = `Start Topic Recall (${tDue} Due)`;
+  } else if (rType === 'errors') {
+    cardTitle = 'Error Trap Drill';
+    cardDesc = 'Tests active Error Log traps across subjects with subject, topic, and fix hidden so you re-solve them cold.';
+    startBtnLabel = `Start Error Drills (${eDue} Due)`;
+  }
 
   dom.elBack.classList.add('hidden');
   dom.elAction.classList.add('hidden');
@@ -164,11 +231,11 @@ export async function renderReviewView(state, dom) {
   let html = `
     <div class="stats-strip">
       <div class="stat-box">
-        <div class="stat-value">${pool.dueTopics.length}</div>
+        <div class="stat-value">${tDue}</div>
         <div class="stat-label">Due Topics</div>
       </div>
       <div class="stat-box">
-        <div class="stat-value">${pool.dueErrors.length}</div>
+        <div class="stat-value">${eDue}</div>
         <div class="stat-label">Due Errors</div>
       </div>
       <div class="stat-box">
@@ -184,19 +251,17 @@ export async function renderReviewView(state, dom) {
     </div>
 
     <div class="pill-row">
-      <button type="button" class="filter-pill ${rType === 'mixed' ? 'active' : ''}" data-rev-type="mixed">Mixed</button>
-      <button type="button" class="filter-pill ${rType === 'topics' ? 'active' : ''}" data-rev-type="topics">Topics Only</button>
-      <button type="button" class="filter-pill ${rType === 'errors' ? 'active' : ''}" data-rev-type="errors">Errors Only</button>
+      <button type="button" class="filter-pill ${rType === 'mixed' ? 'active' : ''}" data-rev-type="mixed">Mixed (${tDue + eDue})</button>
+      <button type="button" class="filter-pill ${rType === 'topics' ? 'active' : ''}" data-rev-type="topics">Topics Only (${tDue})</button>
+      <button type="button" class="filter-pill ${rType === 'errors' ? 'active' : ''}" data-rev-type="errors">Errors Only (${eDue})</button>
     </div>
 
     <div class="card" style="margin-bottom:14px;">
-      <h3 class="card-title">Blind Interleaved Session</h3>
-      <p class="card-meta" style="margin:6px 0 12px;">
-        Cards are shuffled across subjects and chapters with headers hidden until you tap <strong>Reveal</strong>—forcing cold principle diagnosis instead of chapter guessing.
-      </p>
+      <h3 class="card-title">${esc(cardTitle)}</h3>
+      <p class="card-meta" style="margin:6px 0 12px;">${esc(cardDesc)}</p>
       <div class="stack-btns">
         ${selectedDueCount > 0
-          ? `<button type="button" class="btn btn-primary" data-rev-start="due">Start Blind Session (${selectedDueCount} Due)</button>`
+          ? `<button type="button" class="btn btn-primary" data-rev-start="due">${esc(startBtnLabel)}</button>`
           : `<button type="button" class="btn btn-locked" disabled>No Due Items in Filter</button>`
         }
         ${pool.eligibleTopics.length > 0 && rType !== 'errors'
@@ -204,39 +269,51 @@ export async function renderReviewView(state, dom) {
           : ''
         }
       </div>
-      ${pool.lockedErrorCount > 0
-        ? `<p class="card-meta" style="margin:10px 0 0;">${pool.lockedErrorCount} error${pool.lockedErrorCount === 1 ? '' : 's'} at 1/2 clean waiting on the strict 24h lock.</p>`
+      ${pool.retestSoonCount > 0 && rType !== 'errors'
+        ? `<p class="card-meta" style="margin:10px 0 0;">${pool.retestSoonCount} topic${pool.retestSoonCount === 1 ? '' : 's'} in short re-test countdown — pinned at the top of the schedule below.</p>`
+        : ''
+      }
+      ${pool.lockedErrorCount > 0 && rType !== 'topics'
+        ? `<p class="card-meta" style="margin:8px 0 0;">${pool.lockedErrorCount} error${pool.lockedErrorCount === 1 ? '' : 's'} at 1/2 clean waiting on the strict 24h lock.</p>`
         : ''
       }
     </div>
   `;
 
-  if (pool.eligibleTopics.length === 0 && pool.dueErrors.length === 0) {
+  const showTopics = rType !== 'errors';
+  const showErrors = rType !== 'topics';
+  const hasAnyTopics = pool.eligibleTopics.length > 0;
+  const hasAnyErrors = pool.dueErrors.length > 0 || pool.lockedErrors.length > 0;
+
+  if ((showTopics && !hasAnyTopics && !showErrors)
+    || (showErrors && !hasAnyErrors && !showTopics)
+    || (showTopics && showErrors && !hasAnyTopics && !hasAnyErrors)) {
+    const emptyMsg = rType === 'errors'
+      ? 'No active error traps in this filter. Log a trap in the Error Log whenever a question catches you off guard.'
+      : rType === 'topics'
+        ? 'Clear P1–P3 on an academic topic (or check 1 milestone on a Custom track) to add it to FSRS spaced review.'
+        : 'Clear P1–P3 on an academic topic (or check 1 milestone on a Custom track) to add it to FSRS spaced review, or log a trap in the Error Log.';
     html += `
       <div class="empty-state">
         <h2>Queue Not Ready Yet</h2>
-        <p>Clear <strong>P1–P3</strong> on an academic topic (or check 1 milestone on a Custom track) to add it to FSRS spaced review, or log a trap in the <strong>Error Log</strong>.</p>
+        <p>${esc(emptyMsg)}</p>
       </div>
     `;
     dom.elMain.innerHTML = html;
     return;
   }
 
-  if (pool.eligibleTopics.length > 0) {
-    const sorted = [...pool.eligibleTopics].sort((a, b) => (a.topic.fsrs?.due || 0) - (b.topic.fsrs?.due || 0));
-    const preview = sorted.slice(0, 10);
+  if (showTopics && hasAnyTopics) {
+    const sorted = [...pool.eligibleTopics].sort((a, b) => {
+      if (a.status.priority !== b.status.priority) return a.status.priority - b.status.priority;
+      return a.status.sortDue - b.status.sortDue;
+    });
+    const preview = sorted.slice(0, 15);
     html += `<div class="section-label">FSRS Topic Schedule (${pool.eligibleTopics.length})</div><div class="card-list">`;
     for (const item of preview) {
       const card = item.topic.fsrs;
       const r = getRetrievability(card);
       const rText = r === null ? 'New' : `${Math.round(r * 100)}% R`;
-      let statusBadge = '<span class="badge badge-warn">Due Now</span>';
-      if (card && !item.isDue) {
-        const daysLeft = Math.max(1, Math.ceil((card.due - Date.now()) / 86400000));
-        statusBadge = `<span class="badge badge-success">In ${esc(formatInterval(daysLeft))}</span>`;
-      } else if (item.isNew) {
-        statusBadge = '<span class="badge badge-conceptual">New · Ready</span>';
-      }
       html += `
         <div class="card card-clickable" data-rev-open-topic="${esc(item.topic.id)}" data-rev-sub="${esc(item.topic.subjectId)}" data-rev-ch="${esc(item.topic.chapterId)}">
           <div class="card-top">
@@ -244,7 +321,43 @@ export async function renderReviewView(state, dom) {
               <h3 class="card-title">${esc(item.topic.name)}</h3>
               <p class="card-meta">${esc(item.sub?.name || '')} · ${esc(item.ch?.name || '')} · ${esc(rText)}${card ? ` · S=${card.stability}d · D=${card.difficulty}` : ''}</p>
             </div>
-            ${statusBadge}
+            <span class="badge ${esc(item.status.cls)}">${esc(item.status.text)}</span>
+          </div>
+        </div>
+      `;
+    }
+    html += `</div>`;
+  }
+
+  if (showErrors && hasAnyErrors) {
+    const allErrors = [...pool.dueErrors, ...pool.lockedErrors];
+    const previewErrs = allErrors.slice(0, 15);
+    html += `
+      <div class="section-label">Upcoming Error Traps (${pool.dueErrors.length} Due · ${pool.lockedErrors.length} Locked)</div>
+      <div class="card-list">
+    `;
+    for (const item of previewErrs) {
+      const err = item.err;
+      const titleText = truncate(err.question || err.trap, 78);
+      const isLocked = item.cd.locked;
+      const waitShort = item.cd.label.replace(' (24h Lock)', '');
+      const relapseText = (err.relapseCount || 0) > 0
+        ? ` · ${err.relapseCount} relapse${err.relapseCount === 1 ? '' : 's'}`
+        : '';
+
+      html += `
+        <div class="card ${item.topic ? 'card-clickable' : ''}" ${item.topic ? `data-rev-open-topic="${esc(item.topic.id)}" data-rev-sub="${esc(item.topic.subjectId)}" data-rev-ch="${esc(item.topic.chapterId)}"` : ''}>
+          <div class="card-top">
+            <div style="min-width:0;">
+              <h3 class="card-title">${esc(titleText)}</h3>
+              <p class="card-meta">${esc(item.sub?.name || 'Subject')} · ${esc(item.topic?.name || 'Topic')} · ${err.cleanSolves || 0}/2 Clean${esc(relapseText)}</p>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
+              ${isLocked
+                ? `<span class="badge" data-locked-msg="${esc(item.cd.reason)}">${esc(waitShort)}</span>`
+                : `<span class="badge badge-warn">Due Now</span><button type="button" class="btn-ghost-sm" data-rev-single-err="${esc(err.id)}">Drill</button>`
+              }
+            </div>
           </div>
         </div>
       `;
@@ -477,6 +590,39 @@ export async function handleReviewClick(e, state, showToast, render) {
   const typeBtn = e.target.closest('[data-rev-type]');
   if (typeBtn) {
     state.reviewType = typeBtn.dataset.revType;
+    render();
+    return true;
+  }
+
+  if (e.target.closest('[data-locked-msg]')) {
+    return false;
+  }
+
+  const singleErrBtn = e.target.closest('[data-rev-single-err]');
+  if (singleErrBtn) {
+    const err = await getOne('errors', singleErrBtn.dataset.revSingleErr);
+    if (!err || err.archived) {
+      showToast('This error is already retired.');
+      render();
+      return true;
+    }
+    const cd = getErrorCooldown(err);
+    if (cd.locked) {
+      showToast(cd.reason);
+      return true;
+    }
+    const [sub, ch, topic] = await Promise.all([
+      getOne('subjects', err.subjectId),
+      getOne('chapters', err.chapterId),
+      getOne('topics', err.topicId)
+    ]);
+    state.reviewQueue = {
+      items: [{ kind: 'error', id: err.id, err, sub, ch, topic, requeued: false }],
+      index: 0,
+      revealed: false,
+      isPracticeAhead: false,
+      stats: { topicsGraded: 0, errorsClean: 0, errorsRetired: 0, relapses: 0, requeued: 0 }
+    };
     render();
     return true;
   }
