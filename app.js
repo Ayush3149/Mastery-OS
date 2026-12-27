@@ -53,6 +53,7 @@ const state = {
   tab: 'syllabus',
   syllabusCategory: 'academics',
   syllabusSubView: null,
+  returnContext: null,
   subjectId: null,
   chapterId: null,
   topicId: null,
@@ -203,7 +204,27 @@ dom.elBack.addEventListener('click', () => {
   if (state.activeSession) return;
   if (state.syllabusSubView) {
     state.syllabusSubView = null;
+    state.returnContext = null;
     return render();
+  }
+  if (state.returnContext) {
+    const rc = state.returnContext;
+    if (rc.kind === 'topic' && state.topicId === rc.topicId) {
+      state.syllabusSubView = rc.subView;
+      state.subjectId = null;
+      state.chapterId = null;
+      state.topicId = null;
+      state.returnContext = null;
+      return render();
+    }
+    if (rc.kind === 'chapter' && !state.topicId && state.chapterId === rc.chapterId) {
+      state.syllabusSubView = rc.subView;
+      state.subjectId = null;
+      state.chapterId = null;
+      state.topicId = null;
+      state.returnContext = null;
+      return render();
+    }
   }
   if (state.topicId) state.topicId = null;
   else if (state.chapterId) state.chapterId = null;
@@ -239,6 +260,7 @@ dom.elNav.addEventListener('click', (e) => {
     return;
   }
   const target = btn.dataset.tab;
+  state.returnContext = null;
   if (target === 'syllabus' && state.tab === 'syllabus') {
     state.syllabusSubView = null;
     state.subjectId = null;
@@ -300,6 +322,7 @@ elModalBody.addEventListener('click', async (e) => {
   const jumpTop = e.target.closest('[data-jump-topic]');
   if (jumpTop) {
     state.syllabusSubView = null;
+    state.returnContext = null;
     state.tab = 'syllabus';
     state.subjectId = jumpTop.dataset.jumpSub;
     state.chapterId = jumpTop.dataset.jumpCh;
@@ -501,6 +524,7 @@ dom.elMain.addEventListener('click', async (e) => {
   if (jumpErr) {
     const subId = jumpErr.dataset.jumpErrors;
     const sub = await getOne('subjects', subId);
+    state.returnContext = null;
     state.errorCategory = subjectCategory(sub);
     state.errorSubjectFilter = subId;
     state.errorFilter = 'active';
@@ -515,6 +539,7 @@ dom.elMain.addEventListener('click', async (e) => {
 
   const openSub = e.target.closest('[data-open-subject]');
   if (openSub) {
+    state.returnContext = null;
     state.subjectId = openSub.dataset.openSubject;
     state.chapterId = null;
     state.topicId = null;
@@ -523,6 +548,7 @@ dom.elMain.addEventListener('click', async (e) => {
 
   const openCh = e.target.closest('[data-open-chapter]');
   if (openCh) {
+    state.returnContext = null;
     state.chapterId = openCh.dataset.openChapter;
     state.topicId = null;
     return render();
@@ -557,6 +583,7 @@ dom.elMain.addEventListener('click', async (e) => {
   if (delSub) {
     if (confirm('Delete this subject and all its chapters/topics?')) {
       await deleteSubjectCascade(delSub.dataset.deleteSubject);
+      state.returnContext = null;
       state.subjectId = null;
       showToast('Subject deleted');
       render();
@@ -568,7 +595,15 @@ dom.elMain.addEventListener('click', async (e) => {
   if (delCh) {
     if (confirm('Delete this chapter and all its topics?')) {
       await deleteChapterCascade(delCh.dataset.deleteChapter);
-      state.chapterId = null;
+      if (state.returnContext?.kind === 'chapter' && state.returnContext.chapterId === state.chapterId) {
+        state.syllabusSubView = state.returnContext.subView;
+        state.subjectId = null;
+        state.chapterId = null;
+        state.topicId = null;
+        state.returnContext = null;
+      } else {
+        state.chapterId = null;
+      }
       showToast('Chapter deleted');
       render();
     }
@@ -579,7 +614,15 @@ dom.elMain.addEventListener('click', async (e) => {
   if (delTop) {
     if (confirm('Delete this topic?')) {
       await deleteTopicCascade(delTop.dataset.deleteTopic);
-      state.topicId = null;
+      if (state.returnContext?.kind === 'topic' && state.returnContext.topicId === state.topicId) {
+        state.syllabusSubView = state.returnContext.subView;
+        state.subjectId = null;
+        state.chapterId = null;
+        state.topicId = null;
+        state.returnContext = null;
+      } else {
+        state.topicId = null;
+      }
       showToast('Topic deleted');
       render();
     }
@@ -701,6 +744,7 @@ dom.elMain.addEventListener('change', async (e) => {
       const text = await file.text();
       await importDatabase(JSON.parse(text));
       state.syllabusSubView = null;
+      state.returnContext = null;
       state.subjectId = null;
       state.chapterId = null;
       state.topicId = null;
