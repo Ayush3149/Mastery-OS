@@ -41,6 +41,12 @@ function isTopicEligible(topic, sub, ev) {
   return ev.clearedCore;
 }
 
+function countByReviewType(tCount, eCount, rType) {
+  if (rType === 'topics') return tCount;
+  if (rType === 'errors') return eCount;
+  return tCount + eCount;
+}
+
 function formatDueStatus(card, now = Date.now()) {
   if (!card) {
     return { text: 'New · Ready', cls: 'badge-conceptual', priority: 2, sortDue: 0, isRetestSoon: false };
@@ -75,7 +81,7 @@ function formatDueStatus(card, now = Date.now()) {
   return { text: `In ${formatInterval(daysLeft)}`, cls: 'badge-success', priority: 4, sortDue: card.due, isRetestSoon: false };
 }
 
-async function gatherReviewPool(categoryFilter = 'all') {
+async function gatherReviewPool(categoryFilter = 'all', subjectFilter = 'all', chapterFilter = 'all') {
   const [subjects, chapters, topics, errors] = await Promise.all([
     getAll('subjects'),
     getAll('chapters'),
@@ -87,27 +93,59 @@ async function gatherReviewPool(categoryFilter = 'all') {
   const chMap = Object.fromEntries(chapters.map((c) => [c.id, c]));
   const topMap = Object.fromEntries(topics.map((t) => [t.id, t]));
 
+  const catSubs = subjects.filter((s) => categoryFilter === 'all' || subjectCategory(s) === categoryFilter);
+  const catSubIds = new Set(catSubs.map((s) => s.id));
+
+  const effectiveSub = (subjectFilter !== 'all' && catSubIds.has(subjectFilter)) ? subjectFilter : 'all';
+  const subChapters = effectiveSub === 'all'
+    ? []
+    : chapters.filter((c) => c.subjectId === effectiveSub);
+  const subChapterIds = new Set(subChapters.map((c) => c.id));
+  const effectiveCh = (effectiveSub !== 'all' && chapterFilter !== 'all' && subChapterIds.has(chapterFilter))
+    ? chapterFilter
+    : 'all';
+
   const errCountsByTopic = {};
   for (const e of errors) {
     if (!e.archived) errCountsByTopic[e.topicId] = (errCountsByTopic[e.topicId] || 0) + 1;
   }
 
-  const inCat = (subId) => {
-    if (categoryFilter === 'all') return true;
-    return subjectCategory(subMap[subId]) === categoryFilter;
+  const now = Date.now();
+  const subDueCounts = {};
+  const chDueCounts = {};
+  let catTotalDueTopics = 0;
+  let catTotalDueErrors = 0;
+  let subTotalDueTopics = 0;
+  let subTotalDueErrors = 0;
+
+  const ensureCount = (map, key) => {
+    if (!map[key]) map[key] = { topics: 0, errors: 0 };
+    return map[key];
   };
 
-  const now = Date.now();
   const eligibleTopics = [];
   const dueTopics = [];
   let retestSoonCount = 0;
 
   for (const t of topics) {
-    if (!inCat(t.subjectId)) continue;
+    if (!catSubIds.has(t.subjectId)) continue;
     const sub = subMap[t.subjectId];
     if (!sub) continue;
     const ev = getTopicEvaluation(t, sub.mode, errCountsByTopic[t.id] || 0);
     if (!isTopicEligible(t, sub, ev)) continue;
+
+    const dueNow = isCardDue(t.fsrs, now);
+    if (dueNow) {
+      catTotalDueTopics++;
+      ensureCount(subDueCounts, t.subjectId).topics++;
+      if (effectiveSub !== 'all' && t.subjectId === effectiveSub) {
+        subTotalDueTopics++;
+        ensureCount(chDueCounts, t.chapterId).topics++;
+      }
+    }
+
+    if (effectiveSub !== 'all' && t.subjectId !== effectiveSub) continue;
+    if (effectiveCh !== 'all' && t.chapterId !== effectiveCh) continue;
 
     const status = formatDueStatus(t.fsrs, now);
     if (status.isRetestSoon) retestSoonCount++;
@@ -121,7 +159,7 @@ async function gatherReviewPool(categoryFilter = 'all') {
       ev,
       status,
       isNew: !t.fsrs,
-      isDue: isCardDue(t.fsrs, now),
+      isDue: dueNow,
       requeued: false
     };
     eligibleTopics.push(item);
@@ -132,8 +170,21 @@ async function gatherReviewPool(categoryFilter = 'all') {
   const lockedErrors = [];
 
   for (const err of errors) {
-    if (err.archived || !inCat(err.subjectId)) continue;
+    if (err.archived || !catSubIds.has(err.subjectId)) continue;
     const cd = getErrorCooldown(err);
+
+    if (!cd.locked) {
+      catTotalDueErrors++;
+      ensureCount(subDueCounts, err.subjectId).errors++;
+      if (effectiveSub !== 'all' && err.subjectId === effectiveSub) {
+        subTotalDueErrors++;
+        ensureCount(chDueCounts, err.chapterId).errors++;
+      }
+    }
+
+    if (effectiveSub !== 'all' && err.subjectId !== effectiveSub) continue;
+    if (effectiveCh !== 'all' && err.chapterId !== effectiveCh) continue;
+
     const entry = {
       kind: 'error',
       id: err.id,
@@ -159,7 +210,28 @@ async function gatherReviewPool(categoryFilter = 'all') {
     ? Math.round((trackedWithR.reduce((a, b) => a + b, 0) / trackedWithR.length) * 100)
     : null;
 
+  const activeSubject = effectiveSub === 'all' ? null : subMap[effectiveSub] || null;
+  const activeChapter = effectiveCh === 'all' ? null : chMap[effectiveCh] || null;
+  const scopeLabel = activeChapter
+    ? `${activeSubject?.name || 'Subject'} · ${activeChapter.name}`
+    : activeSubject
+      ? activeSubject.name
+      : '';
+
   return {
+    catSubs,
+    subChapters,
+    effectiveSub,
+    effectiveCh,
+    activeSubject,
+    activeChapter,
+    scopeLabel,
+    subDueCounts,
+    chDueCounts,
+    catTotalDueTopics,
+    catTotalDueErrors,
+    subTotalDueTopics,
+    subTotalDueErrors,
     eligibleTopics,
     dueTopics,
     retestSoonCount,
@@ -203,30 +275,47 @@ export async function renderReviewView(state, dom) {
 
   const cat = state.reviewCategory || 'all';
   const rType = state.reviewType || 'mixed';
-  const pool = await gatherReviewPool(cat);
+  const pool = await gatherReviewPool(
+    cat,
+    state.reviewSubjectFilter || 'all',
+    state.reviewChapterFilter || 'all'
+  );
 
+  state.reviewSubjectFilter = pool.effectiveSub;
+  state.reviewChapterFilter = pool.effectiveCh;
+
+  const isScoped = pool.effectiveSub !== 'all';
   const tDue = pool.dueTopics.length;
   const eDue = pool.dueErrors.length;
-  const selectedDueCount = (rType === 'errors' ? 0 : tDue) + (rType === 'topics' ? 0 : eDue);
+  const selectedDueCount = countByReviewType(tDue, eDue, rType);
 
-  let cardTitle = 'Mixed Interleaved Review';
-  let cardDesc = 'Shuffles due topics and active error traps across subjects with headers hidden until you tap Reveal—forcing cold diagnosis instead of chapter guessing.';
+  let cardTitle = isScoped ? `${pool.scopeLabel} · Mixed Review` : 'Mixed Interleaved Review';
+  let cardDesc = isScoped
+    ? `Shuffles due topics and active error traps inside ${pool.scopeLabel} with notes and fixes hidden until you tap Reveal.`
+    : 'Shuffles due topics and active error traps across subjects with headers hidden until you tap Reveal—forcing cold diagnosis instead of chapter guessing.';
   let startBtnLabel = `Start Mixed Review (${tDue} Topic${tDue === 1 ? '' : 's'} + ${eDue} Error${eDue === 1 ? '' : 's'})`;
 
   if (rType === 'topics') {
-    cardTitle = 'Topic Recall Session';
-    cardDesc = 'Tests due topics across subjects with subject, chapter, and notes hidden until you tap Reveal. Grade recall with FSRS-5.';
+    cardTitle = isScoped ? `${pool.scopeLabel} · Topic Recall` : 'Topic Recall Session';
+    cardDesc = isScoped
+      ? `Tests due topics inside ${pool.scopeLabel} with notes hidden until Reveal. Grade recall with FSRS-5.`
+      : 'Tests due topics across subjects with subject, chapter, and notes hidden until you tap Reveal. Grade recall with FSRS-5.';
     startBtnLabel = `Start Topic Recall (${tDue} Due)`;
   } else if (rType === 'errors') {
-    cardTitle = 'Error Trap Drill';
-    cardDesc = 'Tests active Error Log traps across subjects with subject, topic, and fix hidden so you re-solve them cold.';
+    cardTitle = isScoped ? `${pool.scopeLabel} · Error Drill` : 'Error Trap Drill';
+    cardDesc = isScoped
+      ? `Tests active Error Log traps inside ${pool.scopeLabel} with fixes hidden so you re-solve them cold.`
+      : 'Tests active Error Log traps across subjects with subject, topic, and fix hidden so you re-solve them cold.';
     startBtnLabel = `Start Error Drills (${eDue} Due)`;
   }
 
   dom.elBack.classList.add('hidden');
   dom.elAction.classList.add('hidden');
   dom.elTitle.textContent = 'Blind Review';
-  dom.elSub.textContent = 'Offline FSRS-5 · Interleaved Recall';
+  dom.elSub.textContent = isScoped ? `Scope: ${pool.scopeLabel}` : 'Offline FSRS-5 · Interleaved Recall';
+
+  const allSubsDue = countByReviewType(pool.catTotalDueTopics, pool.catTotalDueErrors, rType);
+  const allChsDue = countByReviewType(pool.subTotalDueTopics, pool.subTotalDueErrors, rType);
 
   let html = `
     <div class="stats-strip">
@@ -256,8 +345,35 @@ export async function renderReviewView(state, dom) {
       <button type="button" class="filter-pill ${rType === 'errors' ? 'active' : ''}" data-rev-type="errors">Errors Only (${eDue})</button>
     </div>
 
+    ${pool.catSubs.length > 0 ? `
+      <div class="field" style="margin-bottom:10px;">
+        <select id="rev-subject-filter" class="select">
+          <option value="all" ${pool.effectiveSub === 'all' ? 'selected' : ''}>All Subjects (${allSubsDue} due)</option>${pool.catSubs.map((s) => {
+            const c = pool.subDueCounts[s.id] || { topics: 0, errors: 0 };
+            const cnt = countByReviewType(c.topics, c.errors, rType);
+            return `<option value="${esc(s.id)}" ${pool.effectiveSub === s.id ? 'selected' : ''}>${esc(s.name)} (${cnt} due)</option>`;
+          }).join('')}
+        </select>
+      </div>
+    ` : ''}
+
+    ${pool.effectiveSub !== 'all' && pool.subChapters.length > 0 ? `
+      <div class="field" style="margin-bottom:12px;">
+        <select id="rev-chapter-filter" class="select">
+          <option value="all" ${pool.effectiveCh === 'all' ? 'selected' : ''}>All Chapters in${esc(pool.activeSubject?.name || 'Subject')} (${allChsDue} due)</option>${pool.subChapters.map((ch) => {
+            const c = pool.chDueCounts[ch.id] || { topics: 0, errors: 0 };
+            const cnt = countByReviewType(c.topics, c.errors, rType);
+            return `<option value="${esc(ch.id)}" ${pool.effectiveCh === ch.id ? 'selected' : ''}>${esc(ch.name)} (${cnt} due)</option>`;
+          }).join('')}
+        </select>
+      </div>
+    ` : ''}
+
     <div class="card" style="margin-bottom:14px;">
-      <h3 class="card-title">${esc(cardTitle)}</h3>
+      <div class="card-top" style="margin-bottom:4px;">
+        <h3 class="card-title">${esc(cardTitle)}</h3>
+        ${isScoped ? '<button type="button" class="btn-ghost-sm" data-rev-clear-scope="1">Show All</button>' : ''}
+      </div>
       <p class="card-meta" style="margin:6px 0 12px;">${esc(cardDesc)}</p>
       <div class="stack-btns">
         ${selectedDueCount > 0
@@ -288,14 +404,15 @@ export async function renderReviewView(state, dom) {
   if ((showTopics && !hasAnyTopics && !showErrors)
     || (showErrors && !hasAnyErrors && !showTopics)
     || (showTopics && showErrors && !hasAnyTopics && !hasAnyErrors)) {
+    const scopeHint = isScoped ? ` in ${pool.scopeLabel}` : '';
     const emptyMsg = rType === 'errors'
-      ? 'No active error traps in this filter. Log a trap in the Error Log whenever a question catches you off guard.'
+      ? `No active error traps${scopeHint}. Log a trap in the Error Log whenever a question catches you off guard.`
       : rType === 'topics'
-        ? 'Clear P1–P3 on an academic topic (or check 1 milestone on a Custom track) to add it to FSRS spaced review.'
-        : 'Clear P1–P3 on an academic topic (or check 1 milestone on a Custom track) to add it to FSRS spaced review, or log a trap in the Error Log.';
+        ? `No FSRS-ready topics${scopeHint} yet. Clear P1–P3 on an academic topic (or check 1 milestone on a Custom track) to add it here.`
+        : `Nothing ready for review${scopeHint} yet. Clear P1–P3 on a topic or log a trap in the Error Log.`;
     html += `
       <div class="empty-state">
-        <h2>Queue Not Ready Yet</h2>
+        <h2>Nothing Here Yet</h2>
         <p>${esc(emptyMsg)}</p>
       </div>
     `;
@@ -308,18 +425,24 @@ export async function renderReviewView(state, dom) {
       if (a.status.priority !== b.status.priority) return a.status.priority - b.status.priority;
       return a.status.sortDue - b.status.sortDue;
     });
-    const preview = sorted.slice(0, 15);
+    const list = isScoped ? sorted : sorted.slice(0, 20);
     html += `<div class="section-label">FSRS Topic Schedule (${pool.eligibleTopics.length})</div><div class="card-list">`;
-    for (const item of preview) {
+    for (const item of list) {
       const card = item.topic.fsrs;
       const r = getRetrievability(card);
       const rText = r === null ? 'New' : `${Math.round(r * 100)}% R`;
+      const pathMeta = pool.effectiveCh !== 'all'
+        ? `${rText}${card ? ` · S=${card.stability}d · D=${card.difficulty}` : ''}`
+        : pool.effectiveSub !== 'all'
+          ? `${item.ch?.name || ''} · ${rText}${card ? ` · S=${card.stability}d · D=${card.difficulty}` : ''}`
+          : `${item.sub?.name || ''} · ${item.ch?.name || ''} · ${rText}${card ? ` · S=${card.stability}d · D=${card.difficulty}` : ''}`;
+
       html += `
         <div class="card card-clickable" data-rev-open-topic="${esc(item.topic.id)}" data-rev-sub="${esc(item.topic.subjectId)}" data-rev-ch="${esc(item.topic.chapterId)}">
           <div class="card-top">
             <div>
               <h3 class="card-title">${esc(item.topic.name)}</h3>
-              <p class="card-meta">${esc(item.sub?.name || '')} · ${esc(item.ch?.name || '')} · ${esc(rText)}${card ? ` · S=${card.stability}d · D=${card.difficulty}` : ''}</p>
+              <p class="card-meta">${esc(pathMeta)}</p>
             </div>
             <span class="badge ${esc(item.status.cls)}">${esc(item.status.text)}</span>
           </div>
@@ -331,12 +454,12 @@ export async function renderReviewView(state, dom) {
 
   if (showErrors && hasAnyErrors) {
     const allErrors = [...pool.dueErrors, ...pool.lockedErrors];
-    const previewErrs = allErrors.slice(0, 15);
+    const listErrs = isScoped ? allErrors : allErrors.slice(0, 20);
     html += `
       <div class="section-label">Upcoming Error Traps (${pool.dueErrors.length} Due · ${pool.lockedErrors.length} Locked)</div>
       <div class="card-list">
     `;
-    for (const item of previewErrs) {
+    for (const item of listErrs) {
       const err = item.err;
       const titleText = truncate(err.question || err.trap, 78);
       const isLocked = item.cd.locked;
@@ -344,13 +467,18 @@ export async function renderReviewView(state, dom) {
       const relapseText = (err.relapseCount || 0) > 0
         ? ` · ${err.relapseCount} relapse${err.relapseCount === 1 ? '' : 's'}`
         : '';
+      const errPath = pool.effectiveCh !== 'all'
+        ? `${item.topic?.name || 'Topic'}`
+        : pool.effectiveSub !== 'all'
+          ? `${item.ch?.name || 'Chapter'} · ${item.topic?.name || 'Topic'}`
+          : `${item.sub?.name || 'Subject'} · ${item.topic?.name || 'Topic'}`;
 
       html += `
         <div class="card ${item.topic ? 'card-clickable' : ''}" ${item.topic ? `data-rev-open-topic="${esc(item.topic.id)}" data-rev-sub="${esc(item.topic.subjectId)}" data-rev-ch="${esc(item.topic.chapterId)}"` : ''}>
           <div class="card-top">
             <div style="min-width:0;">
               <h3 class="card-title">${esc(titleText)}</h3>
-              <p class="card-meta">${esc(item.sub?.name || 'Subject')} · ${esc(item.topic?.name || 'Topic')} · ${err.cleanSolves || 0}/2 Clean${esc(relapseText)}</p>
+              <p class="card-meta">${esc(errPath)} · ${err.cleanSolves || 0}/2 Clean${esc(relapseText)}</p>
             </div>
             <div style="display:flex; gap:6px; align-items:center; flex-shrink:0;">
               ${isLocked
@@ -409,7 +537,8 @@ function renderActiveQueue(state, dom) {
   const item = q.items[q.index];
   const pct = Math.round((q.index / total) * 100);
   dom.elTitle.textContent = `Blind Card ${q.index + 1} of ${total}`;
-  dom.elSub.textContent = q.isPracticeAhead ? 'Practice Ahead Mode' : 'Interleaved Due Queue';
+  const modeSub = q.isPracticeAhead ? 'Practice Ahead' : 'Due Queue';
+  dom.elSub.textContent = q.scopeLabel ? `${modeSub} · ${q.scopeLabel}` : (q.isPracticeAhead ? 'Practice Ahead Mode' : 'Interleaved Due Queue');
 
   let html = `
     <div class="progress-track" style="margin-bottom:14px;">
@@ -447,7 +576,7 @@ function renderActiveQueue(state, dom) {
           <div class="kbd-hint">Desktop shortcut: Space to reveal · 1–4 to grade</div>
         ` : `
           <div class="review-context-pill">
-            <strong>${esc(item.sub?.name || 'Subject')}</strong> · ${esc(item.ch?.name || 'Chapter')}
+            <strong>${esc(item.sub?.name \vert{}\vert{} 'Subject')}</strong> · ${esc(item.ch?.name || 'Chapter')}
           </div>
 
           <div class="notes-preview-list" style="margin-top:12px;">
@@ -482,255 +611,4 @@ function renderActiveQueue(state, dom) {
           <div class="fsrs-btn-grid">
             <button type="button" class="btn fsrs-btn fsrs-again" data-rev-rate="1">Again<span>${esc(prev[1])}</span></button>
             <button type="button" class="btn fsrs-btn fsrs-hard" data-rev-rate="2">Hard<span>${esc(prev[2])}</span></button>
-            <button type="button" class="btn fsrs-btn fsrs-good" data-rev-rate="3">Good<span>${esc(prev[3])}</span></button>
-            <button type="button" class="btn fsrs-btn fsrs-easy" data-rev-rate="4">Easy<span>${esc(prev[4])}</span></button>
-          </div>
-          <div class="kbd-hint">Keys: 1 Again · 2 Hard · 3 Good · 4 Easy</div>
-
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
-            <button type="button" class="btn-ghost-sm" data-rev-open-topic="${esc(item.topic.id)}" data-rev-sub="${esc(item.topic.subjectId)}" data-rev-ch="${esc(item.topic.chapterId)}">Open Topic</button>
-            <button type="button" class="btn-ghost-sm" data-rev-skip="1">Skip</button>
-          </div>
-        `}
-      </div>
-    `;
-  } else {
-    const err = item.err;
-    const cd = getErrorCooldown(err);
-    const hasPrompt = !!(err.question?.trim() || err.imageData);
-    const cleanLabel = (err.cleanSolves || 0) === 1 ? 'Retire (2nd Clean)' : 'Log 1st Clean';
-
-    html += `
-      <div class="card review-card">
-        <div class="card-top" style="margin-bottom:10px;">
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <span class="badge badge-danger">ERROR TRAP</span>
-            <span class="badge badge-warn">${err.cleanSolves || 0}/2 Clean</span>
-            ${(err.relapseCount || 0) > 0 ? `<span class="badge badge-danger">${err.relapseCount} Relapse${err.relapseCount === 1 ? '' : 's'}</span>` : ''}
-          </div>
-        </div>
-
-        ${hasPrompt ? `
-          ${err.question ? `<div class="err-block"><div class="err-label">Question / Source</div><div class="err-text">${esc(err.question)}</div></div>` : ''}
-          ${err.imageData ? `<img class="err-thumb" src="${err.imageData}" alt="Error photo" data-toggle-thumb="1" />` : ''}
-        ` : `
-          <div class="err-block">
-            <div class="err-label">Trap / What Fooled You</div>
-            <div class="err-text">${esc(err.trap)}</div>
-          </div>
-        `}
-
-        ${!q.revealed ? `
-          <div class="blind-mask-box" style="margin-top:12px;">
-            Subject, chapter, topic, and fix are hidden.<br/>
-            Diagnose the principle and solve it cold before revealing.
-          </div>
-          <button type="button" class="btn btn-primary" data-rev-reveal="1" style="margin-top:14px;">Reveal Diagnosis & Fix</button>
-          <div class="kbd-hint">Desktop shortcut: Space to reveal</div>
-        ` : `
-          <div class="review-context-pill" style="margin-top:12px;">
-            <strong>${esc(item.sub?.name || 'Subject')}</strong> · ${esc(item.ch?.name || 'Chapter')} · ${esc(item.topic?.name || 'Topic')}
-          </div>
-          <div style="margin-top:8px;">
-            <span class="badge">${esc(err.tag || 'Conceptual Gap')}</span>
-          </div>
-
-          ${hasPrompt ? `<div class="err-block" style="margin-top:10px;"><div class="err-label">Trap / What Fooled You</div><div class="err-text">${esc(err.trap)}</div></div>` : ''}
-          ${err.fix ? `<div class="err-block"><div class="err-label">Breakthrough / Fix</div><div class="fix-hidden-box" style="margin-top:4px;">${esc(err.fix)}</div></div>` : ''}
-
-          <div class="err-actions-row" style="margin-top:14px;">
-            ${cd.locked
-              ? `<button type="button" class="btn btn-locked" data-locked-msg="${esc(cd.reason)}">${esc(cd.label)}</button>`
-              : `<button type="button" class="btn btn-primary" data-rev-err-clean="${esc(err.id)}">${cleanLabel}</button>`
-            }
-            <button type="button" class="btn btn-danger" data-rev-err-relapse="${esc(err.id)}">Missed Again</button>
-          </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
-            ${item.topic ? `<button type="button" class="btn-ghost-sm" data-rev-open-topic="${esc(item.topic.id)}" data-rev-sub="${esc(item.topic.subjectId)}" data-rev-ch="${esc(item.topic.chapterId)}">Open Topic</button>` : '<span></span>'}
-            <button type="button" class="btn-ghost-sm" data-rev-skip="1">Skip</button>
-          </div>
-        `}
-      </div>
-    `;
-  }
-
-  dom.elMain.innerHTML = html;
-}
-
-export async function handleReviewKeydown(e, state, showToast, render) {
-  if (state.tab !== 'review' || !state.reviewQueue || state.activeSession) return;
-  const q = state.reviewQueue;
-  if (q.index >= q.items.length) return;
-
-  const tag = (e.target?.tagName || '').toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
-
-  if (!q.revealed && (e.code === 'Space' || e.key === 'Enter')) {
-    e.preventDefault();
-    q.revealed = true;
-    render();
-    return;
-  }
-
-  const current = q.items[q.index];
-  if (q.revealed && current?.kind === 'topic' && ['1', '2', '3', '4'].includes(e.key)) {
-    e.preventDefault();
-    await gradeCurrentTopic(Number(e.key), state, showToast, render);
-  }
-}
-
-export async function handleReviewClick(e, state, showToast, render) {
-  const catBtn = e.target.closest('[data-rev-cat]');
-  if (catBtn) {
-    state.reviewCategory = catBtn.dataset.revCat;
-    render();
-    return true;
-  }
-
-  const typeBtn = e.target.closest('[data-rev-type]');
-  if (typeBtn) {
-    state.reviewType = typeBtn.dataset.revType;
-    render();
-    return true;
-  }
-
-  if (e.target.closest('[data-locked-msg]')) {
-    return false;
-  }
-
-  const singleErrBtn = e.target.closest('[data-rev-single-err]');
-  if (singleErrBtn) {
-    const err = await getOne('errors', singleErrBtn.dataset.revSingleErr);
-    if (!err || err.archived) {
-      showToast('This error is already retired.');
-      render();
-      return true;
-    }
-    const cd = getErrorCooldown(err);
-    if (cd.locked) {
-      showToast(cd.reason);
-      return true;
-    }
-    const [sub, ch, topic] = await Promise.all([
-      getOne('subjects', err.subjectId),
-      getOne('chapters', err.chapterId),
-      getOne('topics', err.topicId)
-    ]);
-    state.reviewQueue = {
-      items: [{ kind: 'error', id: err.id, err, sub, ch, topic, requeued: false }],
-      index: 0,
-      revealed: false,
-      isPracticeAhead: false,
-      stats: { topicsGraded: 0, errorsClean: 0, errorsRetired: 0, relapses: 0, requeued: 0 }
-    };
-    render();
-    return true;
-  }
-
-  const openTop = e.target.closest('[data-rev-open-topic]');
-  if (openTop) {
-    state.reviewQueue = null;
-    state.tab = 'syllabus';
-    state.subjectId = openTop.dataset.revSub;
-    state.chapterId = openTop.dataset.revCh;
-    state.topicId = openTop.dataset.revOpenTopic;
-    render();
-    return true;
-  }
-
-  const startBtn = e.target.closest('[data-rev-start]');
-  if (startBtn) {
-    const mode = startBtn.dataset.revStart;
-    const cat = state.reviewCategory || 'all';
-    const rType = state.reviewType || 'mixed';
-    const pool = await gatherReviewPool(cat);
-
-    let items = [];
-    if (mode === 'ahead') {
-      items = shuffle(pool.eligibleTopics);
-    } else {
-      if (rType !== 'errors') items.push(...pool.dueTopics);
-      if (rType !== 'topics') items.push(...pool.dueErrors);
-      items = shuffle(items);
-    }
-
-    if (!items.length) {
-      showToast('Nothing due in this filter right now.');
-      return true;
-    }
-
-    state.reviewQueue = {
-      items,
-      index: 0,
-      revealed: false,
-      isPracticeAhead: mode === 'ahead',
-      stats: { topicsGraded: 0, errorsClean: 0, errorsRetired: 0, relapses: 0, requeued: 0 }
-    };
-    render();
-    return true;
-  }
-
-  if (e.target.closest('[data-rev-finish]')) {
-    state.reviewQueue = null;
-    render();
-    return true;
-  }
-
-  const q = state.reviewQueue;
-  if (!q) return false;
-
-  const thumb = e.target.closest('[data-toggle-thumb]');
-  if (thumb) {
-    thumb.classList.toggle('expanded');
-    return true;
-  }
-
-  if (e.target.closest('[data-rev-reveal]')) {
-    q.revealed = true;
-    render();
-    return true;
-  }
-
-  if (e.target.closest('[data-rev-skip]')) {
-    q.index++;
-    q.revealed = false;
-    render();
-    return true;
-  }
-
-  const rateBtn = e.target.closest('[data-rev-rate]');
-  if (rateBtn) {
-    await gradeCurrentTopic(Number(rateBtn.dataset.revRate), state, showToast, render);
-    return true;
-  }
-
-  const cleanBtn = e.target.closest('[data-rev-err-clean]');
-  if (cleanBtn) {
-    const errId = cleanBtn.dataset.revErrClean;
-    const before = await getOne('errors', errId);
-    const wasOne = (before?.cleanSolves || 0) === 1;
-    const ok = await applyErrorAction(errId, 'clean', showToast);
-    if (ok) {
-      q.stats.errorsClean++;
-      if (wasOne) q.stats.errorsRetired++;
-      q.index++;
-      q.revealed = false;
-      render();
-    }
-    return true;
-  }
-
-  const relapseBtn = e.target.closest('[data-rev-err-relapse]');
-  if (relapseBtn) {
-    const ok = await applyErrorAction(relapseBtn.dataset.revErrRelapse, 'relapse', showToast);
-    if (ok) {
-      q.stats.relapses++;
-      q.index++;
-      q.revealed = false;
-      render();
-    }
-    return true;
-  }
-
-  return false;
-}
+            <button type="button" class="btn fsrs-btn fsrs
