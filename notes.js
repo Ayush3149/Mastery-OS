@@ -1,44 +1,59 @@
 import { getOne, putOne } from './db.js';
 import { compressImageFile } from './errors.js';
+import { extractTextFromImage, hasAIKey } from './ai.js';
 
-const MAX_NOTE_PHOTOS = 3;
+const MAX_PHOTOS = 4;
 
 const NOTE_META = {
   conceptual: {
-    sLabel: 'Mental Skeleton & Derivations',
-    sPh: 'Core architecture, key derivations, and governing principles from blank-page recall...',
-    bLabel: 'Boundaries, Conditions & Non-Examples',
-    bPh: 'Validity limits, edge cases, fine-print assumptions, and where formulas fail...',
-    tLabel: 'Invariant Triggers (Disguised Pairs)',
-    tPh: 'If surface looks like X -> check invariant Y -> apply principle Z...'
+    sLabel: 'Core Skeleton & Derivations',
+    bLabel: 'Validity Boundaries & Assumptions',
+    tLabel: 'Invariant Triggers & Traps',
+    sPh: 'e.g., tau = I*alpha, L = r x p, parallel/perpendicular axis theorems',
+    bPh: 'e.g., I*alpha holds about fixed axis or COM; rolling without slipping requires v = wR',
+    tPh: 'e.g., Hinge force present -> angular momentum conserved about hinge, NOT linear momentum'
   },
   memory: {
-    sLabel: 'Causal Skeleton & Governing Rules',
-    sPh: 'Core trends, systems, roots, and logical anchors...',
-    bLabel: 'Exception & Contrast Table',
-    bPh: 'Side-by-side exceptions, look-alike pairs, and fine-print footnotes...',
-    tLabel: 'Invariant Triggers & Recall Cues',
-    tPh: 'Confusion traps and exact contrast cues that separate similar items...'
+    sLabel: 'Core Anchor Rules & Tables',
+    bLabel: 'Exceptions & Boundary Conditions',
+    tLabel: 'Look-Alike Contrasts & Triggers',
+    sPh: 'e.g., General electronic config, main oxidation states, core named reactions',
+    bPh: 'e.g., Cr/Cu half-filled anomaly, acidic vs. neutral vs. alkaline KMnO4 products',
+    tPh: 'e.g., Lucas reagent order (3° > 2° > 1°) vs. SN2 steric hindrance traps'
   },
   expression: {
-    sLabel: 'Structural Blueprint & Thesis',
-    sPh: 'Reusable structure, character/argument map, and opening/closing architecture...',
-    bLabel: 'Format Rules & Word-Limit Guardrails',
-    bPh: 'Mandatory rubric rules, tone boundaries, and strict word-count targets...',
-    tLabel: 'Active Vocabulary & Sharp Rebuttals',
-    tPh: 'High-impact phrases, counter-arguments, and zero-concession pivots...'
+    sLabel: 'Format Blueprint & Core Themes',
+    bLabel: 'Rubric Rules & Word-Cap Guardrails',
+    tLabel: 'High-Value Quotes, Pivots & Vocab',
+    sPh: 'e.g., Debate: Hook -> Clear Stance -> 2 Structural Points -> Rebuttal -> Punchy Close',
+    bPh: 'e.g., Strict 120–150 words; never concede the opponent’s main premise in para 2',
+    tPh: 'e.g., 4–5 memorized quotes, sharp transition stems, and power verbs'
   },
   custom: {
-    sLabel: 'Core Notes & Foundations',
-    sPh: 'Primary rules, scripts, patterns, or reference breakdown...',
-    bLabel: 'Common Traps & Exceptions',
-    bPh: 'Mistakes to watch out for and tricky edge cases...',
-    tLabel: 'Quick Recall Cues',
-    tPh: 'High-speed triggers and practice anchors...'
+    sLabel: 'Core Summary & Key Rules',
+    bLabel: 'Edge Cases & Constraints',
+    tLabel: 'Quick Recall Triggers',
+    sPh: 'Core facts, rules, syntax, or patterns you want instant recall on',
+    bPh: 'Tricky edge cases, rules that break, or nuances to watch out for',
+    tPh: 'Memory hooks, cues, or recurring mistakes to avoid'
   }
 };
 
-let draftNotePhotos = [];
+let modalState = {
+  kind: null, // 'topic-vault' | 'chapter-sheet'
+  topicId: null,
+  chapterId: null,
+  mode: 'conceptual',
+  session: null,
+  locked: false,
+  activeTab: 'topic',
+  topicNotes: { skeleton: '', boundaries: '', triggers: '' },
+  topicPhotos: [],
+  sheetText: '',
+  sheetPhotos: [],
+  topicName: '',
+  chapterName: ''
+};
 
 function esc(str = '') {
   return String(str)
@@ -53,42 +68,48 @@ export function getNoteMeta(mode) {
   return NOTE_META[mode] || NOTE_META.conceptual;
 }
 
-function renderCardThumbRow(photos) {
-  if (!Array.isArray(photos) || photos.length === 0) return '';
-  return `
-    <div class="note-photo-grid" style="margin-top:10px;">
-      ${photos.map((src) => `<img class="note-thumb" src="${src}" alt="Note photo" data-toggle-thumb="1" />`).join('')}
-    </div>
-  `;
-}
-
 export function renderTopicNotesCard(topic, chapter, mode) {
-  const notes = topic.notes || {};
-  const filled = [notes.skeleton, notes.boundaries, notes.triggers].filter((x) => (x || '').trim().length > 0).length;
-  const photos = Array.isArray(topic.notePhotos) ? topic.notePhotos : [];
-  const hasSheet = !!(chapter?.triggerSheet || '').trim() || (Array.isArray(chapter?.sheetPhotos) && chapter.sheetPhotos.length > 0);
   const meta = getNoteMeta(mode);
+  const notes = topic?.notes || {};
+  const photos = Array.isArray(topic?.notePhotos) ? topic.notePhotos : [];
+  const hasL1Text = !!(notes.skeleton?.trim() || notes.boundaries?.trim() || notes.triggers?.trim());
+  const hasL2 = !!(chapter?.triggerSheet?.trim() || (Array.isArray(chapter?.sheetPhotos) && chapter.sheetPhotos.length));
+
+  let bodyHtml = '';
+  if (!hasL1Text && !photos.length) {
+    bodyHtml = `<p class="card-meta" style="margin:0;">No Layer 1 notes saved yet. Capture your core skeleton, boundaries, triggers, or snap a whiteboard photo.</p>`;
+  } else {
+    bodyHtml = `<div class="notes-preview-list">`;
+    if (notes.skeleton?.trim()) {
+      bodyHtml += `<div class="note-chip"><span class="err-label">${esc(meta.sLabel)}</span><div class="note-chip-text">${esc(notes.skeleton.trim())}</div></div>`;
+    }
+    if (notes.boundaries?.trim()) {
+      bodyHtml += `<div class="note-chip"><span class="err-label">${esc(meta.bLabel)}</span><div class="note-chip-text">${esc(notes.boundaries.trim())}</div></div>`;
+    }
+    if (notes.triggers?.trim()) {
+      bodyHtml += `<div class="note-chip"><span class="err-label">${esc(meta.tLabel)}</span><div class="note-chip-text">${esc(notes.triggers.trim())}</div></div>`;
+    }
+    bodyHtml += `</div>`;
+    if (photos.length) {
+      bodyHtml += `
+        <div class="note-photo-grid" style="margin-top:8px;">
+          ${photos.map((src) => `<img class="note-thumb" src="${src}" alt="Note photo" data-toggle-thumb="1" />`).join('')}
+        </div>
+      `;
+    }
+  }
 
   return `
     <div class="section-label">Dual-Layer Note Vault</div>
     <div class="card" style="margin-bottom:14px;">
-      <div class="card-top">
-        <div>
-          <h3 class="card-title">Topic Notes & Chapter Sheet</h3>
-          <p class="card-meta" style="margin-top:4px;">
-            Layer 1: ${filled}/3 blocks${photos.length ? ` · ${photos.length} photo${photos.length === 1 ? '' : 's'}` : ''} · Layer 2 Sheet: ${hasSheet ? 'Ready' : 'Empty'}
-          </p>
+      <div class="card-top" style="margin-bottom:8px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <span class="badge badge-conceptual">Layer 1: Topic</span>
+          ${hasL2 ? '<span class="badge badge-success">Layer 2 Sheet Ready</span>' : ''}
         </div>
-        <button type="button" class="btn-ghost-sm" data-open-topic-notes="${esc(topic.id)}">Open Vault</button>
+        <button type="button" class="btn-ghost-sm" data-open-topic-notes="${esc(topic.id)}">Edit Notes</button>
       </div>
-      ${filled > 0 ? `
-        <div class="notes-preview-list">
-          ${notes.skeleton?.trim() ? `<div class="note-chip"><span class="err-label">${esc(meta.sLabel)}</span><div class="note-chip-text">${esc(notes.skeleton.trim())}</div></div>` : ''}
-          ${notes.boundaries?.trim() ? `<div class="note-chip"><span class="err-label">${esc(meta.bLabel)}</span><div class="note-chip-text">${esc(notes.boundaries.trim())}</div></div>` : ''}
-          ${notes.triggers?.trim() ? `<div class="note-chip"><span class="err-label">${esc(meta.tLabel)}</span><div class="note-chip-text">${esc(notes.triggers.trim())}</div></div>` : ''}
-        </div>
-      ` : ''}
-      ${renderCardThumbRow(photos)}
+      ${bodyHtml}
     </div>
   `;
 }
@@ -96,280 +117,394 @@ export function renderTopicNotesCard(topic, chapter, mode) {
 export function renderChapterSheetCard(chapter) {
   const text = (chapter?.triggerSheet || '').trim();
   const photos = Array.isArray(chapter?.sheetPhotos) ? chapter.sheetPhotos : [];
-  const hasContent = !!text || photos.length > 0;
+
   return `
     <div class="card" style="margin-bottom:14px;">
-      <div class="card-top">
+      <div class="card-top" style="margin-bottom:8px;">
         <div>
-          <h3 class="card-title">Layer 2: 1-Page Trigger Sheet</h3>
-          <p class="card-meta" style="margin-top:4px;">
-            ${text ? `${text.split(/\s+/).length} words` : 'No text yet'}${photos.length ? ` · ${photos.length} photo${photos.length === 1 ? '' : 's'}` : (!text ? ' — compress chapter invariants or snap your sheet' : '')}
-          </p>
+          <span class="badge badge-conceptual">Layer 2: 1-Page Chapter Trigger Sheet</span>
         </div>
-        <button type="button" class="btn-ghost-sm" data-open-chapter-sheet="${esc(chapter.id)}">${hasContent ? 'Edit Sheet' : 'Write Sheet'}</button>
+        <button type="button" class="btn-ghost-sm" data-open-chapter-sheet="${esc(chapter.id)}">${text || photos.length ? 'Edit Sheet' : '+ Add Sheet'}</button>
       </div>
-      ${text ? `<div class="note-chip" style="margin-top:10px;"><div class="note-chip-text">${esc(text)}</div></div>` : ''}
-      ${renderCardThumbRow(photos)}
+      ${text
+        ? `<div class="note-chip-text">${esc(text)}</div>`
+        : !photos.length
+          ? `<p class="card-meta" style="margin:0;">Compress the entire chapter's formulas, exceptions, and cross-topic triggers onto one rapid-scan sheet.</p>`
+          : ''
+      }
+      ${photos.length ? `
+        <div class="note-photo-grid" style="margin-top:8px;">
+          ${photos.map((src) => `<img class="note-thumb" src="${src}" alt="Chapter sheet photo" data-toggle-thumb="1" />`).join('')}
+        </div>
+      ` : ''}
     </div>
   `;
 }
 
-function liveTimerBarHtml(hasSession) {
-  if (!hasSession) return '';
+function captureCurrentModalInputs() {
+  const sk = document.getElementById('note-skeleton');
+  const bd = document.getElementById('note-boundaries');
+  const tr = document.getElementById('note-triggers');
+  const sh = document.getElementById('chapter-sheet-text');
+  if (sk) modalState.topicNotes.skeleton = sk.value;
+  if (bd) modalState.topicNotes.boundaries = bd.value;
+  if (tr) modalState.topicNotes.triggers = tr.value;
+  if (sh) modalState.sheetText = sh.value;
+}
+
+function renderPhotosEditorHtml(photos, kind) {
+  if (!photos.length) return '';
+  const ocrAttr = kind === 'sheet' ? 'data-sheet-ocr-photo' : 'data-note-ocr-photo';
+  const rmAttr = kind === 'sheet' ? 'data-rm-sheet-photo' : 'data-rm-note-photo';
   return `
-    <div class="modal-timer-bar">
-      <span id="sess-modal-clock-status" class="modal-timer-label">SESSION ACTIVE</span>
-      <span id="sess-modal-clock" class="modal-timer-val">--:--</span>
+    <div class="note-photo-grid" style="margin-top:8px;">
+      ${photos.map((src, idx) => `
+        <div class="photo-thumb-wrap">
+          <img class="note-thumb" src="${src}" alt="Attached note photo" data-toggle-thumb="1" />
+          <div class="ai-ocr-row">
+            <button type="button" class="btn-ai-chip" ${ocrAttr}="${idx}">OCR &rarr; Text</button>
+            <button type="button" class="btn-ghost-sm danger" ${rmAttr}="${idx}">Remove</button>
+          </div>
+        </div>
+      `).join('')}
     </div>
   `;
 }
 
-function notePhotosEditorHtml() {
-  return `
-    <div class="field">
-      <label>Attach Handwritten / Diagram Photos (<span id="note-photo-count">${draftNotePhotos.length}</span>/${MAX_NOTE_PHOTOS})</label>
-      <div class="photo-btn-row">
-        <label for="note-photo-cam" class="btn photo-pick-btn">Take Photo</label>
-        <label for="note-photo-gal" class="btn photo-pick-btn">Gallery</label>
+function renderVaultModalBody(openModal, onTimerSync) {
+  const timerBar = modalState.session
+    ? `
+      <div class="modal-timer-bar">
+        <span id="sess-modal-clock-status" class="modal-timer-label">SESSION ACTIVE</span>
+        <span id="sess-modal-clock" class="modal-timer-val">--:--</span>
       </div>
-      <input id="note-photo-cam" type="file" accept="image/*" capture="environment" class="hidden" />
-      <input id="note-photo-gal" type="file" accept="image/*" class="hidden" />
-      <div id="note-photo-grid" class="note-photo-grid" style="margin-top:8px;"></div>
-    </div>
-  `;
-}
+    `
+    : '';
 
-function renderModalNotePhotosGrid() {
-  const grid = document.getElementById('note-photo-grid');
-  const cnt = document.getElementById('note-photo-count');
-  if (cnt) cnt.textContent = String(draftNotePhotos.length);
-  if (!grid) return;
-
-  if (!draftNotePhotos.length) {
-    grid.innerHTML = '';
+  if (modalState.locked) {
+    openModal(`${modalState.topicName} · Note Vault (Locked)`, `
+      ${timerBar}
+      <div class="lock-notice" style="margin-bottom:12px;">
+        <strong>Struggle Floor Active:</strong> Your Layer 1 Notes and Layer 2 Chapter Trigger Sheet stay locked until the timer hits <strong>00:00</strong> so you wrestle with the problem cold first.
+      </div>
+      <button type="button" id="btn-notes-unlock-now" class="btn btn-primary hidden" data-notes-unlock="1">Floor Cleared — Open Note Vault</button>
+    `);
+    if (onTimerSync) onTimerSync();
     return;
   }
 
-  grid.innerHTML = draftNotePhotos.map((src, idx) => `
-    <div class="note-photo-item">
-      <img class="note-thumb" src="${src}" alt="Attached note photo ${idx + 1}" data-toggle-thumb="1" />
-      <button type="button" class="btn-ghost-sm danger" data-del-note-photo="${idx}" style="margin-top:4px; width:100%;">Remove</button>
+  const meta = getNoteMeta(modalState.mode);
+  const isSheet = modalState.activeTab === 'sheet';
+
+  let formHtml = '';
+  if (!isSheet) {
+    formHtml = `
+      <form id="form-save-topic-notes">
+        <div class="field">
+          <label for="note-skeleton">${esc(meta.sLabel)}</label>
+          <textarea id="note-skeleton" class="textarea" rows="4" placeholder="${esc(meta.sPh)}">${esc(modalState.topicNotes.skeleton)}</textarea>
+        </div>
+        <div class="field">
+          <label for="note-boundaries">${esc(meta.bLabel)}</label>
+          <textarea id="note-boundaries" class="textarea" rows="3" placeholder="${esc(meta.bPh)}">${esc(modalState.topicNotes.boundaries)}</textarea>
+        </div>
+        <div class="field">
+          <label for="note-triggers">${esc(meta.tLabel)}</label>
+          <textarea id="note-triggers" class="textarea" rows="3" placeholder="${esc(meta.tPh)}">${esc(modalState.topicNotes.triggers)}</textarea>
+        </div>
+        <div class="field">
+          <label>Whiteboard / Notebook Photos (${modalState.topicPhotos.length}/${MAX_PHOTOS})</label>
+          <div class="photo-btn-row">
+            <label for="note-photo-cam" class="btn photo-pick-btn">Take Photo</label>
+            <label for="note-photo-gal" class="btn photo-pick-btn">Gallery</label>
+          </div>
+          <input id="note-photo-cam" type="file" accept="image/*" capture="environment" class="hidden" />
+          <input id="note-photo-gal" type="file" accept="image/*" class="hidden" />
+          <div id="note-photos-box">${renderPhotosEditorHtml(modalState.topicPhotos, 'topic')}</div>
+        </div>
+        <button type="submit" class="btn btn-primary">Save Layer 1 Notes</button>
+      </form>
+    `;
+  } else {
+    formHtml = `
+      <form id="form-save-chapter-sheet">
+        <div class="field">
+          <label for="chapter-sheet-text">Layer 2: ${esc(modalState.chapterName)} Trigger Sheet</label>
+          <textarea id="chapter-sheet-text" class="textarea" rows="8" placeholder="Compress this chapter onto one rapid-scan page: key formulas, exceptions, and cross-topic triggers...">${esc(modalState.sheetText)}</textarea>
+        </div>
+        <div class="field">
+          <label>Trigger Sheet Photos (${modalState.sheetPhotos.length}/${MAX_PHOTOS})</label>
+          <div class="photo-btn-row">
+            <label for="sheet-photo-cam" class="btn photo-pick-btn">Take Photo</label>
+            <label for="sheet-photo-gal" class="btn photo-pick-btn">Gallery</label>
+          </div>
+          <input id="sheet-photo-cam" type="file" accept="image/*" capture="environment" class="hidden" />
+          <input id="sheet-photo-gal" type="file" accept="image/*" class="hidden" />
+          <div id="sheet-photos-box">${renderPhotosEditorHtml(modalState.sheetPhotos, 'sheet')}</div>
+        </div>
+        <button type="submit" class="btn btn-primary">Save Chapter Trigger Sheet</button>
+      </form>
+    `;
+  }
+
+  openModal(`${modalState.topicName} · Note Vault`, `
+    ${timerBar}
+    <div class="pill-row">
+      <button type="button" class="filter-pill ${!isSheet ? 'active' : ''}" data-notes-tab="topic">Layer 1: Topic Notes</button>
+      <button type="button" class="filter-pill ${isSheet ? 'active' : ''}" data-notes-tab="sheet">Layer 2: Chapter Sheet</button>
     </div>
-  `).join('');
+    ${formHtml}
+  `);
+  if (onTimerSync) onTimerSync();
 }
+
+function renderSheetOnlyModal(openModal) {
+  openModal(`${modalState.chapterName} · Trigger Sheet`, `
+    <form id="form-save-chapter-sheet">
+      <div class="field">
+        <label for="chapter-sheet-text">Layer 2: 1-Page Chapter Trigger Sheet</label>
+        <textarea id="chapter-sheet-text" class="textarea" rows="9" placeholder="Compress this chapter onto one rapid-scan page: key formulas, exceptions, and cross-topic triggers...">${esc(modalState.sheetText)}</textarea>
+      </div>
+      <div class="field">
+        <label>Trigger Sheet Photos (${modalState.sheetPhotos.length}/${MAX_PHOTOS})</label>
+        <div class="photo-btn-row">
+          <label for="sheet-photo-cam" class="btn photo-pick-btn">Take Photo</label>
+          <label for="sheet-photo-gal" class="btn photo-pick-btn">Gallery</label>
+        </div>
+        <input id="sheet-photo-cam" type="file" accept="image/*" capture="environment" class="hidden" />
+        <input id="sheet-photo-gal" type="file" accept="image/*" class="hidden" />
+        <div id="sheet-photos-box">${renderPhotosEditorHtml(modalState.sheetPhotos, 'sheet')}</div>
+      </div>
+      <button type="submit" class="btn btn-primary">Save Chapter Trigger Sheet</button>
+    </form>
+  `);
+}
+
 export async function showTopicNotesModal(topicId, openModal, opts = {}) {
   const topic = await getOne('topics', topicId);
   if (!topic) return;
-  const [subject, chapter] = await Promise.all([
+  const [sub, ch] = await Promise.all([
     getOne('subjects', topic.subjectId),
     getOne('chapters', topic.chapterId)
   ]);
-  if (!subject || !chapter) return;
 
-  const hasSession = !!opts.session;
-  const activeTab = opts.activeTab === 'chapter' ? 'chapter' : 'topic';
+  modalState = {
+    kind: 'topic-vault',
+    topicId: topic.id,
+    chapterId: topic.chapterId,
+    mode: sub?.mode || 'conceptual',
+    session: opts.session || null,
+    locked: !!opts.locked,
+    activeTab: opts.activeTab === 'sheet' ? 'sheet' : 'topic',
+    topicNotes: {
+      skeleton: topic.notes?.skeleton || '',
+      boundaries: topic.notes?.boundaries || '',
+      triggers: topic.notes?.triggers || ''
+    },
+    topicPhotos: Array.isArray(topic.notePhotos) ? [...topic.notePhotos] : [],
+    sheetText: ch?.triggerSheet || '',
+    sheetPhotos: Array.isArray(ch?.sheetPhotos) ? [...ch.sheetPhotos] : [],
+    topicName: topic.name,
+    chapterName: ch?.name || 'Chapter'
+  };
 
-  if (opts.locked) {
-    draftNotePhotos = [];
-    openModal('Note Vault Locked', `
-      ${liveTimerBarHtml(hasSession)}
-      <div class="lock-notice" style="margin-bottom:14px;">
-        <strong>Strict Struggle Floor Gate Active</strong><br/>
-        Existing notes and trigger sheets stay locked until your Struggle Floor hits 00:00 so you solve from first principles.
-      </div>
-      <button type="button" id="btn-notes-unlock-now" class="btn btn-primary hidden" data-unlock-notes-topic="${esc(topic.id)}">
-        Struggle Floor Cleared — Open Note Vault
-      </button>
-    `);
-    return;
-  }
-
-  const meta = getNoteMeta(subject.mode);
-  const notes = topic.notes || {};
-  const tabBar = `
-    ${liveTimerBarHtml(hasSession)}
-    <div class="pill-row" data-notes-ctx="1" data-notes-topic-id="${esc(topic.id)}" data-notes-chapter-id="${esc(chapter.id)}">
-      <button type="button" class="filter-pill ${activeTab === 'topic' ? 'active' : ''}" data-note-tab="topic">Layer 1: Topic Notes</button>
-      <button type="button" class="filter-pill ${activeTab === 'chapter' ? 'active' : ''}" data-note-tab="chapter">Layer 2: Chapter Sheet</button>
-    </div>
-  `;
-
-  if (activeTab === 'chapter') {
-    draftNotePhotos = Array.isArray(chapter.sheetPhotos) ? [...chapter.sheetPhotos] : [];
-    openModal(`${chapter.name} · Trigger Sheet`, `
-      ${tabBar}
-      <form id="form-save-chapter-sheet" data-chapter-id="${esc(chapter.id)}">
-        <div class="field">
-          <label for="note-trigger-sheet">1-Page Layer 2 Trigger Sheet (${esc(chapter.name)})</label>
-          <textarea id="note-trigger-sheet" class="textarea" rows="8" placeholder="Compress this entire chapter into high-density triggers, laws, exception tables, and cross-topic links...">${esc(chapter.triggerSheet || '')}</textarea>
-        </div>
-        ${notePhotosEditorHtml()}
-        <button type="submit" class="btn btn-primary">Save Trigger Sheet</button>
-      </form>
-    `);
-    renderModalNotePhotosGrid();
-    return;
-  }
-
-  draftNotePhotos = Array.isArray(topic.notePhotos) ? [...topic.notePhotos] : [];
-  openModal(`${topic.name} · Notes`, `
-    ${tabBar}
-    <form id="form-save-topic-notes" data-topic-id="${esc(topic.id)}">
-      <div class="field">
-        <label for="note-skeleton">${esc(meta.sLabel)}</label>
-        <textarea id="note-skeleton" class="textarea" rows="4" placeholder="${esc(meta.sPh)}">${esc(notes.skeleton || '')}</textarea>
-      </div>
-      <div class="field">
-        <label for="note-boundaries">${esc(meta.bLabel)}</label>
-        <textarea id="note-boundaries" class="textarea" rows="4" placeholder="${esc(meta.bPh)}">${esc(notes.boundaries || '')}</textarea>
-      </div>
-      <div class="field">
-        <label for="note-triggers">${esc(meta.tLabel)}</label>
-        <textarea id="note-triggers" class="textarea" rows="4" placeholder="${esc(meta.tPh)}">${esc(notes.triggers || '')}</textarea>
-      </div>
-      ${notePhotosEditorHtml()}
-      <button type="submit" class="btn btn-primary">Save Topic Notes</button>
-    </form>
-  `);
-  renderModalNotePhotosGrid();
+  renderVaultModalBody(openModal);
 }
 
 export async function showChapterSheetModal(chapterId, openModal) {
-  const chapter = await getOne('chapters', chapterId);
-  if (!chapter) return;
+  const ch = await getOne('chapters', chapterId);
+  if (!ch) return;
 
-  draftNotePhotos = Array.isArray(chapter.sheetPhotos) ? [...chapter.sheetPhotos] : [];
-  openModal(`${chapter.name} · Layer 2 Sheet`, `
-    <form id="form-save-chapter-sheet" data-chapter-id="${esc(chapter.id)}">
-      <div class="field">
-        <label for="note-trigger-sheet">1-Page Chapter Trigger Sheet</label>
-        <textarea id="note-trigger-sheet" class="textarea" rows="9" placeholder="Compress all topics in this chapter into high-density triggers, validity limits, and fusion links...">${esc(chapter.triggerSheet || '')}</textarea>
-      </div>
-      ${notePhotosEditorHtml()}
-      <button type="submit" class="btn btn-primary">Save Trigger Sheet</button>
-    </form>
-  `);
-  renderModalNotePhotosGrid();
+  modalState = {
+    kind: 'chapter-sheet',
+    topicId: null,
+    chapterId: ch.id,
+    mode: 'conceptual',
+    session: null,
+    locked: false,
+    activeTab: 'sheet',
+    topicNotes: { skeleton: '', boundaries: '', triggers: '' },
+    topicPhotos: [],
+    sheetText: ch.triggerSheet || '',
+    sheetPhotos: Array.isArray(ch.sheetPhotos) ? [...ch.sheetPhotos] : [],
+    topicName: '',
+    chapterName: ch.name
+  };
+
+  renderSheetOnlyModal(openModal);
 }
 
-async function silentSaveOpenNoteForm() {
-  const topicForm = document.getElementById('form-save-topic-notes');
-  if (topicForm) {
-    const topic = await getOne('topics', topicForm.dataset.topicId);
-    if (topic) {
-      topic.notes = {
-        skeleton: topicForm.querySelector('#note-skeleton')?.value || '',
-        boundaries: topicForm.querySelector('#note-boundaries')?.value || '',
-        triggers: topicForm.querySelector('#note-triggers')?.value || ''
-      };
-      topic.notePhotos = [...draftNotePhotos];
-      await putOne('topics', topic);
-    }
-    return;
+export async function handleNotesModalClick(e, state, openModal, onTimerSync, showToast) {
+  if (e.target.closest('[data-notes-unlock]')) {
+    modalState.locked = false;
+    renderVaultModalBody(openModal, onTimerSync);
+    return true;
   }
 
-  const chForm = document.getElementById('form-save-chapter-sheet');
-  if (chForm) {
-    const chapter = await getOne('chapters', chForm.dataset.chapterId);
-    if (chapter) {
-      chapter.triggerSheet = chForm.querySelector('#note-trigger-sheet')?.value || '';
-      chapter.sheetPhotos = [...draftNotePhotos];
-      await putOne('chapters', chapter);
-    }
+  const tabBtn = e.target.closest('[data-notes-tab]');
+  if (tabBtn && modalState.kind === 'topic-vault') {
+    captureCurrentModalInputs();
+    modalState.activeTab = tabBtn.dataset.notesTab;
+    renderVaultModalBody(openModal, onTimerSync);
+    return true;
   }
+
+  const rmNotePhoto = e.target.closest('[data-rm-note-photo]');
+  if (rmNotePhoto) {
+    captureCurrentModalInputs();
+    const idx = Number(rmNotePhoto.dataset.rmNotePhoto);
+    modalState.topicPhotos.splice(idx, 1);
+    const box = document.getElementById('note-photos-box');
+    if (box) box.innerHTML = renderPhotosEditorHtml(modalState.topicPhotos, 'topic');
+    return true;
+  }
+
+  const rmSheetPhoto = e.target.closest('[data-rm-sheet-photo]');
+  if (rmSheetPhoto) {
+    captureCurrentModalInputs();
+    const idx = Number(rmSheetPhoto.dataset.rmSheetPhoto);
+    modalState.sheetPhotos.splice(idx, 1);
+    const box = document.getElementById('sheet-photos-box');
+    if (box) box.innerHTML = renderPhotosEditorHtml(modalState.sheetPhotos, 'sheet');
+    return true;
+  }
+
+  const ocrNoteBtn = e.target.closest('[data-note-ocr-photo]');
+  if (ocrNoteBtn) {
+    if (!hasAIKey()) {
+      if (showToast) showToast('Add your free Gemini API key in Settings to use OCR.');
+      return true;
+    }
+    const idx = Number(ocrNoteBtn.dataset.noteOcrPhoto);
+    const src = modalState.topicPhotos[idx];
+    if (!src) return true;
+
+    const orig = ocrNoteBtn.textContent;
+    ocrNoteBtn.disabled = true;
+    ocrNoteBtn.textContent = 'Extracting...';
+    try {
+      const res = await extractTextFromImage(src, 'handwritten study notes or whiteboard derivation');
+      const skEl = document.getElementById('note-skeleton');
+      if (skEl) {
+        skEl.value = skEl.value.trim() ? `${skEl.value.trim()}\n\n${res.text}` : res.text;
+        modalState.topicNotes.skeleton = skEl.value;
+        skEl.focus();
+      }
+      if (showToast) showToast('Text appended to notes (photo kept). Tap Save to commit.');
+    } catch (err) {
+      if (showToast) showToast(err.message || 'OCR failed.');
+    } finally {
+      ocrNoteBtn.disabled = false;
+      ocrNoteBtn.textContent = orig;
+    }
+    return true;
+  }
+
+  const ocrSheetBtn = e.target.closest('[data-sheet-ocr-photo]');
+  if (ocrSheetBtn) {
+    if (!hasAIKey()) {
+      if (showToast) showToast('Add your free Gemini API key in Settings to use OCR.');
+      return true;
+    }
+    const idx = Number(ocrSheetBtn.dataset.sheetOcrPhoto);
+    const src = modalState.sheetPhotos[idx];
+    if (!src) return true;
+
+    const orig = ocrSheetBtn.textContent;
+    ocrSheetBtn.disabled = true;
+    ocrSheetBtn.textContent = 'Extracting...';
+    try {
+      const res = await extractTextFromImage(src, '1-page chapter trigger sheet or summary notes');
+      const shEl = document.getElementById('chapter-sheet-text');
+      if (shEl) {
+        shEl.value = shEl.value.trim() ? `${shEl.value.trim()}\n\n${res.text}` : res.text;
+        modalState.sheetText = shEl.value;
+        shEl.focus();
+      }
+      if (showToast) showToast('Text appended to Trigger Sheet (photo kept). Tap Save to commit.');
+    } catch (err) {
+      if (showToast) showToast(err.message || 'OCR failed.');
+    } finally {
+      ocrSheetBtn.disabled = false;
+      ocrSheetBtn.textContent = orig;
+    }
+    return true;
+  }
+
+  return false;
 }
 
 export async function handleNotesModalChange(e, showToast) {
-  if (e.target.id !== 'note-photo-cam' && e.target.id !== 'note-photo-gal') return false;
-  const file = e.target.files?.[0];
-  e.target.value = '';
-  if (!file) return true;
-
-  if (draftNotePhotos.length >= MAX_NOTE_PHOTOS) {
-    if (showToast) showToast(`Limit of ${MAX_NOTE_PHOTOS} photos per note layer reached.`);
-    return true;
-  }
-
-  try {
-    const dataUrl = await compressImageFile(file);
-    draftNotePhotos.push(dataUrl);
-    renderModalNotePhotosGrid();
-    if (showToast) showToast('Photo attached');
-  } catch (err) {
-    if (showToast) showToast(err.message || 'Could not attach photo.');
-  }
-  return true;
-}
-
-export async function handleNotesModalClick(e, state, openModal, onAfterOpen) {
-  const delPhoto = e.target.closest('[data-del-note-photo]');
-  if (delPhoto) {
-    const idx = Number(delPhoto.dataset.delNotePhoto);
-    if (!Number.isNaN(idx)) {
-      draftNotePhotos.splice(idx, 1);
-      renderModalNotePhotosGrid();
+  if (e.target.id === 'note-photo-cam' || e.target.id === 'note-photo-gal') {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (modalState.topicPhotos.length >= MAX_PHOTOS) {
+      if (showToast) showToast(`Max ${MAX_PHOTOS} photos per topic note.`);
+      e.target.value = '';
+      return;
     }
-    return true;
+    try {
+      const dataUrl = await compressImageFile(file);
+      modalState.topicPhotos.push(dataUrl);
+      const box = document.getElementById('note-photos-box');
+      if (box) box.innerHTML = renderPhotosEditorHtml(modalState.topicPhotos, 'topic');
+    } catch (err) {
+      if (showToast) showToast(err.message || 'Could not attach photo.');
+    }
+    e.target.value = '';
+    return;
   }
 
-  const tabBtn = e.target.closest('[data-note-tab]');
-  if (tabBtn) {
-    const ctx = tabBtn.closest('[data-notes-ctx]');
-    if (!ctx) return true;
-    await silentSaveOpenNoteForm();
-    await showTopicNotesModal(ctx.dataset.notesTopicId, openModal, {
-      session: state.activeSession,
-      locked: false,
-      activeTab: tabBtn.dataset.noteTab
-    });
-    if (onAfterOpen) onAfterOpen();
-    return true;
+  if (e.target.id === 'sheet-photo-cam' || e.target.id === 'sheet-photo-gal') {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (modalState.sheetPhotos.length >= MAX_PHOTOS) {
+      if (showToast) showToast(`Max ${MAX_PHOTOS} photos per Trigger Sheet.`);
+      e.target.value = '';
+      return;
+    }
+    try {
+      const dataUrl = await compressImageFile(file);
+      modalState.sheetPhotos.push(dataUrl);
+      const box = document.getElementById('sheet-photos-box');
+      if (box) box.innerHTML = renderPhotosEditorHtml(modalState.sheetPhotos, 'sheet');
+    } catch (err) {
+      if (showToast) showToast(err.message || 'Could not attach photo.');
+    }
+    e.target.value = '';
   }
-
-  const unlockBtn = e.target.closest('[data-unlock-notes-topic]');
-  if (unlockBtn) {
-    await showTopicNotesModal(unlockBtn.dataset.unlockNotesTopic, openModal, {
-      session: state.activeSession,
-      locked: false,
-      activeTab: 'topic'
-    });
-    if (onAfterOpen) onAfterOpen();
-    return true;
-  }
-
-  return false;
 }
 
 export async function handleNotesModalSubmit(form, closeModal, showToast, render) {
-  if (form.id === 'form-save-topic-notes') {
-    const topic = await getOne('topics', form.dataset.topicId);
+  if (form.id === 'form-save-topic-notes' && modalState.topicId) {
+    captureCurrentModalInputs();
+    const topic = await getOne('topics', modalState.topicId);
     if (!topic) return true;
     topic.notes = {
-      skeleton: form.querySelector('#note-skeleton')?.value || '',
-      boundaries: form.querySelector('#note-boundaries')?.value || '',
-      triggers: form.querySelector('#note-triggers')?.value || ''
+      skeleton: modalState.topicNotes.skeleton.trim(),
+      boundaries: modalState.topicNotes.boundaries.trim(),
+      triggers: modalState.topicNotes.triggers.trim()
     };
-    topic.notePhotos = [...draftNotePhotos];
+    topic.notePhotos = [...modalState.topicPhotos];
     await putOne('topics', topic);
-    draftNotePhotos = [];
     closeModal();
-    showToast('Topic notes saved');
+    if (showToast) showToast('Layer 1 notes saved');
     render();
     return true;
   }
 
-  if (form.id === 'form-save-chapter-sheet') {
-    const chapter = await getOne('chapters', form.dataset.chapterId);
-    if (!chapter) return true;
-    chapter.triggerSheet = form.querySelector('#note-trigger-sheet')?.value || '';
-    chapter.sheetPhotos = [...draftNotePhotos];
-    await putOne('chapters', chapter);
-    draftNotePhotos = [];
+  if (form.id === 'form-save-chapter-sheet' && modalState.chapterId) {
+    captureCurrentModalInputs();
+    const ch = await getOne('chapters', modalState.chapterId);
+    if (!ch) return true;
+    ch.triggerSheet = modalState.sheetText.trim();
+    ch.sheetPhotos = [...modalState.sheetPhotos];
+    await putOne('chapters', ch);
     closeModal();
-    showToast('Chapter Trigger Sheet saved');
+    if (showToast) showToast('Layer 2 Trigger Sheet saved');
     render();
     return true;
   }
 
   return false;
-      }
+}
