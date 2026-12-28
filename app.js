@@ -56,6 +56,14 @@ import {
   exportExamProfiles,
   importExamProfiles
 } from './exams.js';
+import {
+  handleAISettingsSubmit,
+  handleAISettingsClick,
+  openProblemFinderModal,
+  openStruggleHintModal,
+  openDraftCritiqueModal,
+  handleAIModalSubmit
+} from './ai.js';
 
 const nowInit = new Date();
 
@@ -315,10 +323,10 @@ elModalOverlay.addEventListener('click', (e) => {
 });
 
 elModalBody.addEventListener('click', async (e) => {
-  if (await handleNotesModalClick(e, state, openModal, () => updateSessionClockUI(state))) return;
+  if (await handleNotesModalClick(e, state, openModal, () => updateSessionClockUI(state), showToast)) return;
   if (await handleSessionModalClick(e, state, openModal, showToast)) return;
   if (await handleExamsModalClick(e, state, openModal, closeModal, render)) return;
-  if (handleErrorModalClick(e)) return;
+  if (await handleErrorModalClick(e, showToast)) return;
 
   const revealBtn = e.target.closest('[data-reveal-fix]');
   if (revealBtn) {
@@ -379,6 +387,7 @@ elModalBody.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (await handleNotesModalSubmit(e.target, closeModal, showToast, render)) return;
   if (await handleExamsModalSubmit(e.target, state, closeModal, showToast, render)) return;
+  if (await handleAIModalSubmit(e.target, showToast)) return;
 
   if (e.target.id === 'form-add-subject') {
     const name = document.getElementById('sub-name').value.trim();
@@ -437,6 +446,12 @@ dom.elMain.addEventListener('input', (e) => {
 });
 
 dom.elMain.addEventListener('submit', async (e) => {
+  if (e.target.id === 'form-ai-settings') {
+    e.preventDefault();
+    await handleAISettingsSubmit(e.target, showToast, render);
+    return;
+  }
+
   if (e.target.id === 'form-add-custom-task' && state.topicId) {
     e.preventDefault();
     const input = document.getElementById('custom-task-input');
@@ -467,6 +482,30 @@ dom.elMain.addEventListener('click', async (e) => {
     return showSessionTopicErrorsModal(state, openModal);
   }
 
+  if (e.target.closest('[data-sess-ai-hint]') && state.activeSession) {
+    return openStruggleHintModal(
+      state.activeSession,
+      isSessionNotesLocked(state.activeSession),
+      openModal,
+      showToast
+    );
+  }
+
+  if (e.target.closest('[data-sess-ai-critique]') && state.activeSession) {
+    return openDraftCritiqueModal(state.activeSession, openModal, showToast);
+  }
+
+  const aiFinderBtn = e.target.closest('[data-ai-finder]');
+  if (aiFinderBtn) {
+    return openProblemFinderModal({
+      topicId: aiFinderBtn.dataset.aiTop,
+      pillarKey: aiFinderBtn.dataset.aiPillar,
+      scope: aiFinderBtn.dataset.aiScope || 'mastery',
+      locked: !!(state.activeSession && isSessionNotesLocked(state.activeSession))
+    }, openModal);
+  }
+
+  if (await handleAISettingsClick(e, showToast, render)) return;
   if (await handleSessionClick(e, state, showToast, render)) return;
   if (await handleExamsClick(e, state, openModal, showToast, render)) return;
   if (handleReportsClick(e, state, render)) return;
