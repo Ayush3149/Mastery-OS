@@ -1,7 +1,7 @@
 import { getAll, uid } from './db.js';
 import { MODE_META } from './pillars.js';
 import { evaluateTopicTriage, toLocalDateKey } from './reports.js';
-import { optimizeExamPillarsWithAI, hasAIKey } from './ai.js';
+import { optimizeExamPillarsWithAI, hasAIKey, renderFinderBadge } from './ai.js';
 
 const EXAMS_STORAGE_KEY = 'mastery_os_exams_v1';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1164,7 +1164,7 @@ function buildScheduleHtml(profile, ctx, todayKey) {
 
         ${supportsAI ? `
           <div class="ai-pillar-row">
-            <button type="button" class="btn-ai-chip" data-ai-finder="1" data-ai-top="${esc(b.topId)}" data-ai-pillar="${esc(b.pillarKey)}" data-ai-scope="exam">AI Problems / Search</button>
+            <button type="button" class="btn-ai-chip" data-ai-finder="1" data-ai-top="${esc(b.topId)}" data-ai-pillar="${esc(b.pillarKey)}" data-ai-scope="exam">AI Problems / Search${renderFinderBadge('exam', b.topId, b.pillarKey)}</button>
           </div>
         ` : ''}
 
@@ -1317,7 +1317,7 @@ function buildTopicsHtml(state, profile, ctx, todayKey) {
                   ${renderTaskCheckboxes(topId, sub.mode, pk, tState)}
                   ${supportsAI ? `
                     <div class="ai-pillar-row" style="border-top:none; padding-top:4px;">
-                      <button type="button" class="btn-ai-chip" data-ai-finder="1" data-ai-top="${esc(topId)}" data-ai-pillar="${esc(pk)}" data-ai-scope="exam">AI Problems / Search</button>
+                      <button type="button" class="btn-ai-chip" data-ai-finder="1" data-ai-top="${esc(topId)}" data-ai-pillar="${esc(pk)}" data-ai-scope="exam">AI Problems / Search${renderFinderBadge('exam', topId, pk)}</button>
                     </div>
                   ` : ''}
                 </div>
