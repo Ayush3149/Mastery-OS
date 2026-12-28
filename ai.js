@@ -4,13 +4,23 @@ const AI_CONFIG_KEY = 'mastery_os_ai_v1';
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export const AI_MODELS = [
-  { id: 'gemma-4-31b-it', label: 'Gemma 4 31B (Free · High Daily Quota)' },
-  { id: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B MoE (Free · Faster)' },
+  { id: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B MoE (Free · Fast & High Quota)' },
+  { id: 'gemma-4-31b-it', label: 'Gemma 4 31B (Free · Stronger, Can Be Busy)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Free · Balanced)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Free · Gemini 4)' },
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Fast)' },
   { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (Backup Lite)' },
-  { id: 'gemini-helium', label: 'Gemini Helium (Smart · General Purpose)' },
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Balanced)' },
+  { id: 'gemini-helium', label: 'Gemini Helium (General Purpose)' },
   { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Paid Tier · Deepest)' }
+];
+
+const FREE_FALLBACK_CHAIN = [
+  'gemma-4-26b-a4b-it',
+  'gemma-4-31b-it',
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite'
 ];
 
 const PILLAR_FINDER_META = {
@@ -75,16 +85,16 @@ function esc(str = '') {
 export function getAIConfig() {
   try {
     const raw = localStorage.getItem(AI_CONFIG_KEY);
-    if (!raw) return { apiKey: '', model: 'gemma-4-31b-it', useGrounding: false };
+    if (!raw) return { apiKey: '', model: 'gemma-4-26b-a4b-it', useGrounding: false };
     const parsed = JSON.parse(raw);
-    const validModel = AI_MODELS.some((m) => m.id === parsed.model) ? parsed.model : 'gemma-4-31b-it';
+    const validModel = AI_MODELS.some((m) => m.id === parsed.model) ? parsed.model : 'gemma-4-26b-a4b-it';
     return {
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
       model: validModel,
       useGrounding: !!parsed.useGrounding
     };
   } catch {
-    return { apiKey: '', model: 'gemma-4-31b-it', useGrounding: false };
+    return { apiKey: '', model: 'gemma-4-26b-a4b-it', useGrounding: false };
   }
 }
 
@@ -107,27 +117,20 @@ function parseDataUrl(dataUrl) {
   return { mime_type: m[1], data: m[2] };
 }
 
-export async function callGemini({
+async function singleModelRequest(model, apiKey, {
   prompt,
   systemInstruction = '',
   imageDataUrl = '',
   useGrounding = false,
   jsonMode = false,
-  temperature = 0.4,
-  modelOverride = ''
+  temperature = 0.4
 }) {
-  const cfg = getAIConfig();
-  if (!cfg.apiKey) {
-    throw new Error('Add your Gemini API key in Settings first.');
-  }
-
-  const model = modelOverride || cfg.model || 'gemma-4-31b-it';
   const url = `${API_BASE}/${encodeURIComponent(model)}:generateContent`;
 
   const parts = [];
   if (imageDataUrl) {
     const img = parseDataUrl(imageDataUrl);
-    if (!img) throw new Error('Invalid image format for OCR.');
+    if (!img) throw Object.assign(new Error('Invalid image format for OCR.'), { fatal: true });
     parts.push({ inline_data: img });
   }
   parts.push({ text: prompt });
@@ -153,12 +156,15 @@ export async function callGemini({
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': cfg.apiKey
+        'x-goog-api-key': apiKey
       },
       body: JSON.stringify(body)
     });
   } catch {
-    throw new Error('Network error or offline. AI features require internet; core Mastery-OS still works offline.');
+    throw Object.assign(
+      new Error('Network error or offline. AI features require internet; core Mastery-OS still works offline.'),
+      { fatal: true }
+    );
   }
 
   const data = await res.json().catch(() => ({}));
@@ -167,18 +173,18 @@ export async function callGemini({
     const shortMsg = msg.replace(/\s+/g, ' ').slice(0, 180);
 
     if (res.status === 401 || res.status === 403) {
-      throw new Error(`API key rejected (${shortMsg}). Check your key in Settings.`);
+      throw Object.assign(new Error(`API key rejected (${shortMsg}). Check your key in Settings.`), { fatal: true });
     }
     if (useGrounding && (res.status === 429 || res.status === 400 || /grounding|search|tier|billing|tool|not supported/i.test(msg))) {
-      throw new Error(`Google Search Grounding needs a Paid Tier key (${shortMsg}). Uncheck Live Google Search to use Free Tier generation.`);
+      throw Object.assign(
+        new Error(`Google Search Grounding needs a Paid Tier key (${shortMsg}). Uncheck Live Google Search to use Free Tier generation.`),
+        { fatal: true }
+      );
     }
-    if (res.status === 429) {
-      if (/limit:\s*0/i.test(msg)) {
-        throw new Error(`Free-tier quota is 0 for ${model} on this project (${shortMsg}). Switch to Gemma 4 31B in Settings, or check aistudio.google.com/rate-limit.`);
-      }
-      throw new Error(`429 Quota/Rate Limit on ${model}: ${shortMsg}. Try Gemma 4 31B in Settings or wait a moment.`);
-    }
-    throw new Error(`API error (${res.status} on ${model}): ${shortMsg}`);
+    const retryable = res.status === 503 || res.status === 500 || res.status === 429 || res.status === 404;
+    const err = new Error(`API error (${res.status} on ${model}): ${shortMsg}`);
+    err.retryable = retryable;
+    throw err;
   }
 
   const candidate = data?.candidates?.[0];
@@ -191,7 +197,9 @@ export async function callGemini({
 
   if (!text) {
     const reason = candidate?.finishReason || 'Empty response';
-    throw new Error(`Model returned no text (${reason}).`);
+    const err = new Error(`Model ${model} returned no text (${reason}).`);
+    err.retryable = true;
+    throw err;
   }
 
   const gm = candidate?.groundingMetadata || null;
@@ -214,6 +222,32 @@ export async function callGemini({
       searchSuggestionsHtml: gm.searchEntryPoint?.renderedContent || ''
     } : null
   };
+}
+
+export async function callGemini(opts) {
+  const cfg = getAIConfig();
+  if (!cfg.apiKey) {
+    throw new Error('Add your Gemini API key in Settings first.');
+  }
+
+  const primary = opts.modelOverride || cfg.model || 'gemma-4-26b-a4b-it';
+  const candidates = opts.useGrounding
+    ? [primary]
+    : [primary, ...FREE_FALLBACK_CHAIN.filter((m) => m !== primary)];
+
+  let lastErr = null;
+  for (const model of candidates) {
+    try {
+      const res = await singleModelRequest(model, cfg.apiKey, opts);
+      res.usedFallback = model !== primary;
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (err.fatal || !err.retryable) throw err;
+    }
+  }
+
+  throw lastErr || new Error('All free-tier models are currently busy or rate-limited. Try again in a moment.');
 }
 
 export function buildSmartSearchLinks({ subjectName = '', chapterName = '', topicName = '', mode = 'conceptual', pillarKey = 'p2' }) {
@@ -255,7 +289,7 @@ export function renderAISettingsCard() {
         ${statusBadge}
       </div>
       <p class="card-meta" style="margin:0 0 12px;">
-        Your key stays strictly in this browser's <code>localStorage</code> and is <strong>never</strong> included in exported JSON backups. On a Free Tier key, <strong>Gemma 4 31B</strong> gives the highest free daily quota.
+        Your key stays strictly in this browser's <code>localStorage</code> and is <strong>never</strong> included in exported JSON backups. If your chosen model hits high demand (503) or rate limits (429), Mastery-OS automatically falls back to the next available free-tier model.
       </p>
 
       <form id="form-ai-settings">
@@ -268,7 +302,7 @@ export function renderAISettingsCard() {
         </div>
 
         <div class="field">
-          <label for="ai-model-sel">Model</label>
+          <label for="ai-model-sel">Primary Model (Auto-Fallback Enabled)</label>
           <select id="ai-model-sel" class="select">
             ${AI_MODELS.map((m) => `<option value="${esc(m.id)}" ${cfg.model === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
           </select>
@@ -299,7 +333,7 @@ export function renderAISettingsCard() {
 export async function handleAISettingsSubmit(form, showToast, render) {
   if (form.id !== 'form-ai-settings') return false;
   const apiKey = form.querySelector('#ai-api-key')?.value.trim() || '';
-  const model = form.querySelector('#ai-model-sel')?.value || 'gemma-4-31b-it';
+  const model = form.querySelector('#ai-model-sel')?.value || 'gemma-4-26b-a4b-it';
   const useGrounding = !!form.querySelector('#ai-grounding-chk')?.checked;
   saveAIConfig({ apiKey, model, useGrounding });
   showToast(apiKey ? 'AI settings saved locally.' : 'AI settings saved (no key set).');
@@ -331,7 +365,7 @@ export async function handleAISettingsClick(e, showToast, render) {
   const testBtn = e.target.closest('[data-ai-test-key]');
   if (testBtn) {
     const inpKey = document.getElementById('ai-api-key')?.value.trim() || '';
-    const selModel = document.getElementById('ai-model-sel')?.value || 'gemma-4-31b-it';
+    const selModel = document.getElementById('ai-model-sel')?.value || 'gemma-4-26b-a4b-it';
     const chkGround = !!document.getElementById('ai-grounding-chk')?.checked;
     if (inpKey) saveAIConfig({ apiKey: inpKey, model: selModel, useGrounding: chkGround });
     if (!hasAIKey()) {
@@ -346,7 +380,8 @@ export async function handleAISettingsClick(e, showToast, render) {
         temperature: 0,
         useGrounding: false
       });
-      showToast(`Connected (${res.model}): ${res.text.slice(0, 24)}`);
+      const fb = res.usedFallback ? ' (auto-fallback)' : '';
+      showToast(`Connected via ${res.model}${fb}: ${res.text.slice(0, 20)}`);
     } catch (err) {
       showToast(err.message || 'Connection failed.');
     } finally {
@@ -432,7 +467,7 @@ function renderGroundingBlock(grounding) {
 
 function renderProblemResultsHtml(result, locked = false) {
   const items = parseProblemItems(result.text);
-  let html = `<div class="card-meta" style="margin:0 0 10px;">Generated via <strong>${esc(result.model)}</strong>${result.grounding?.sources?.length ? ' · Grounded with Google Search' : ''}</div>`;
+  let html = `<div class="card-meta" style="margin:0 0 10px;">Generated via <strong>${esc(result.model)}</strong>${result.usedFallback ? ' (auto-fallback)' : ''}${result.grounding?.sources?.length ? ' · Grounded with Google Search' : ''}</div>`;
 
   if (!items.length) {
     html += `<div class="ai-text-block">${esc(result.text)}</div>`;
@@ -600,7 +635,7 @@ Give a sharp, concise critique using these exact headings:
     const body = document.getElementById('modal-body');
     if (body) {
       body.innerHTML = `
-        <div class="card-meta" style="margin:0 0 10px;">Evaluated by <strong>${esc(res.model)}</strong> · ${wc} words${sess.wordCap > 0 ? ` / ${sess.wordCap} cap` : ''}</div>
+        <div class="card-meta" style="margin:0 0 10px;">Evaluated by <strong>${esc(res.model)}</strong>${res.usedFallback ? ' (auto-fallback)' : ''} · ${wc} words${sess.wordCap > 0 ? ` / ${sess.wordCap} cap` : ''}</div>
         <div class="ai-text-block">${esc(res.text)}</div>
       `;
     }
