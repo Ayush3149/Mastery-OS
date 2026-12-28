@@ -6,7 +6,7 @@ import { renderTopicNotesCard, renderChapterSheetCard } from './notes.js';
 import { renderReviewView } from './review.js';
 import { renderReportsView, renderTriageView } from './reports.js';
 import { renderExamPlannerView } from './exams.js';
-import { renderAISettingsCard } from './ai.js';
+import { renderAISettingsCard, renderFinderBadge } from './ai.js';
 import { isCardDue, getRetrievability } from './fsrs.js';
 
 export function esc(str = '') {
@@ -620,7 +620,7 @@ async function renderTopicView(state, dom) {
         if (supportsAI) {
           html += `
             <div class="ai-pillar-row">
-              <button type="button" class="btn-ai-chip" data-ai-finder="1" data-ai-top="${esc(topic.id)}" data-ai-pillar="${esc(stage.key)}" data-ai-scope="mastery">AI Problems / Search</button>
+              <button type="button" class="btn-ai-chip" data-ai-finder="1" data-ai-top="${esc(topic.id)}" data-ai-pillar="${esc(stage.key)}" data-ai-scope="mastery">AI Problems / Search${renderFinderBadge('mastery', topic.id, stage.key)}</button>
             </div>
           `;
         }
@@ -653,7 +653,7 @@ async function renderSettingsView(dom) {
     </div>
     <div class="card" style="margin-bottom:14px;">
       <h3 class="card-title">JSON Backup & Restore</h3>
-      <p class="card-meta" style="margin:6px 0 14px;">Export your entire syllabus, pillar checks, FSRS data, error logs, notes, and exam profiles anytime as a single JSON file. Your Gemini API key is never included in exports.</p>
+      <p class="card-meta" style="margin:6px 0 14px;">Export your entire syllabus, pillar checks, FSRS data, error logs, notes, exam profiles, and saved AI problems anytime as a single JSON file. Your Gemini API key is never included in exports.</p>
       <div class="stack-btns">
         <button class="btn btn-primary" data-click="export-json">Export JSON Backup</button>
         <button class="btn" data-click="trigger-import-json">Import JSON Backup</button>
