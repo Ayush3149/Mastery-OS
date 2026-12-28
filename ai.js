@@ -72,6 +72,10 @@ const PILLAR_FINDER_META = {
 };
 
 let activeFinderCtx = null;
+let activeFinderAbort = null;
+let activeFinderRunId = 0;
+let activeHintAbort = null;
+let activeHintRunId = 0;
 
 function esc(str = '') {
   return String(str)
@@ -123,14 +127,16 @@ async function singleModelRequest(model, apiKey, {
   imageDataUrl = '',
   useGrounding = false,
   jsonMode = false,
-  temperature = 0.4
+  temperature = 0.4,
+  timeoutMs = 30000,
+  signal = null
 }) {
   const url = `${API_BASE}/${encodeURIComponent(model)}:generateContent`;
 
   const parts = [];
   if (imageDataUrl) {
     const img = parseDataUrl(imageDataUrl);
-    if (!img) throw Object.assign(new Error('Invalid image format for OCR.'), { fatal: true });
+    if (!img) throw Object.assign(new Error('Invalid image format for OCR.'), { fatal: true, code: 'bad_image' });
     parts.push({ inline_data: img });
   }
   parts.push({ text: prompt });
@@ -150,7 +156,29 @@ async function singleModelRequest(model, apiKey, {
     body.generationConfig.responseMimeType = 'application/json';
   }
 
+  const controller = new AbortController();
+  let timedOut = false;
+  let userCancelled = false;
+
+  const onExternalAbort = () => {
+    userCancelled = true;
+    controller.abort();
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      throw Object.assign(new Error('Request cancelled.'), { fatal: true, cancelled: true, code: 'cancelled' });
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
   let res;
+  let data = {};
   try {
     res = await fetch(url, {
       method: 'POST',
@@ -158,32 +186,46 @@ async function singleModelRequest(model, apiKey, {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey
       },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: controller.signal
     });
+    data = await res.json().catch(() => ({}));
   } catch {
+    if (userCancelled) {
+      throw Object.assign(new Error('Request cancelled.'), { fatal: true, cancelled: true, code: 'cancelled' });
+    }
+    if (timedOut) {
+      throw Object.assign(
+        new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s on ${model}`),
+        { retryable: true, code: 'timeout' }
+      );
+    }
     throw Object.assign(
       new Error('Network error or offline. AI features require internet; core Mastery-OS still works offline.'),
-      { fatal: true }
+      { fatal: true, code: 'network' }
     );
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
   }
 
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = data?.error?.message || `HTTP ${res.status}`;
     const shortMsg = msg.replace(/\s+/g, ' ').slice(0, 180);
 
     if (res.status === 401 || res.status === 403) {
-      throw Object.assign(new Error(`API key rejected (${shortMsg}). Check your key in Settings.`), { fatal: true });
+      throw Object.assign(new Error(`API key rejected (${shortMsg}). Check your key in Settings.`), { fatal: true, code: String(res.status) });
     }
     if (useGrounding && (res.status === 429 || res.status === 400 || /grounding|search|tier|billing|tool|not supported/i.test(msg))) {
       throw Object.assign(
         new Error(`Google Search Grounding needs a Paid Tier key (${shortMsg}). Uncheck Live Google Search to use Free Tier generation.`),
-        { fatal: true }
+        { fatal: true, code: String(res.status) }
       );
     }
     const retryable = res.status === 503 || res.status === 500 || res.status === 429 || res.status === 404;
     const err = new Error(`API error (${res.status} on ${model}): ${shortMsg}`);
     err.retryable = retryable;
+    err.code = String(res.status);
     throw err;
   }
 
@@ -199,6 +241,7 @@ async function singleModelRequest(model, apiKey, {
     const reason = candidate?.finishReason || 'Empty response';
     const err = new Error(`Model ${model} returned no text (${reason}).`);
     err.retryable = true;
+    err.code = 'empty';
     throw err;
   }
 
@@ -236,18 +279,31 @@ export async function callGemini(opts) {
     : [primary, ...FREE_FALLBACK_CHAIN.filter((m) => m !== primary)];
 
   let lastErr = null;
-  for (const model of candidates) {
+  const attempts = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    if (typeof opts.onStatus === 'function') {
+      const prefix = attempts.length
+        ? `${attempts[attempts.length - 1]} — trying`
+        : 'Trying';
+      opts.onStatus(`${prefix} ${model} (${i + 1}/${candidates.length})...`);
+    }
     try {
       const res = await singleModelRequest(model, cfg.apiKey, opts);
       res.usedFallback = model !== primary;
       return res;
     } catch (err) {
       lastErr = err;
+      if (err.cancelled) throw err;
+      attempts.push(`${model}: ${err.code || 'err'}`);
       if (err.fatal || !err.retryable) throw err;
     }
   }
 
-  throw lastErr || new Error('All free-tier models are currently busy or rate-limited. Try again in a moment.');
+  const summary = attempts.length ? ` [Tried: ${attempts.join(', ')}]` : '';
+  const baseMsg = lastErr?.message || 'All free-tier models are currently busy or rate-limited. Try again in a moment.';
+  throw new Error(`${baseMsg}${summary}`);
 }
 
 export function buildSmartSearchLinks({ subjectName = '', chapterName = '', topicName = '', mode = 'conceptual', pillarKey = 'p2' }) {
@@ -289,7 +345,7 @@ export function renderAISettingsCard() {
         ${statusBadge}
       </div>
       <p class="card-meta" style="margin:0 0 12px;">
-        Your key stays strictly in this browser's <code>localStorage</code> and is <strong>never</strong> included in exported JSON backups. If your chosen model hits high demand (503) or rate limits (429), Mastery-OS automatically falls back to the next available free-tier model.
+        Your key stays strictly in this browser's <code>localStorage</code> and is <strong>never</strong> included in exported JSON backups. If your chosen model hits high demand (503), rate limits (429), or times out, Mastery-OS automatically falls back to the next free-tier model.
       </p>
 
       <form id="form-ai-settings">
@@ -378,7 +434,8 @@ export async function handleAISettingsClick(e, showToast, render) {
       const res = await callGemini({
         prompt: 'Reply with exactly: OK',
         temperature: 0,
-        useGrounding: false
+        useGrounding: false,
+        timeoutMs: 15000
       });
       const fb = res.usedFallback ? ' (auto-fallback)' : '';
       showToast(`Connected via ${res.model}${fb}: ${res.text.slice(0, 20)}`);
@@ -401,6 +458,7 @@ export async function extractTextFromImage(imageDataUrl, contextHint = 'study no
     imageDataUrl,
     temperature: 0.1,
     useGrounding: false,
+    timeoutMs: 35000,
     prompt: `Transcribe all legible handwritten and printed text, formulas, equations, and diagrams from this ${contextHint} image cleanly into plain text.
 Rules:
 - Keep math/chemistry readable in clean plain text (e.g., x^2, sqrt(2gH), ->, KMnO4, ΔH).
@@ -608,13 +666,20 @@ export async function openDraftCritiqueModal(sess, openModal, showToast) {
 
   const wc = draft.split(/\s+/).length;
   openModal('AI Rubric Critique', `
-    <div class="ai-loading-box">Analyzing your ${wc}-word draft against exam rubric standards...</div>
+    <div class="ai-loading-box">
+      <div id="ai-critique-status">Analyzing your ${wc}-word draft against exam rubric standards...</div>
+    </div>
   `);
 
   try {
     const res = await callGemini({
       temperature: 0.3,
       useGrounding: false,
+      timeoutMs: 35000,
+      onStatus: (msg) => {
+        const st = document.getElementById('ai-critique-status');
+        if (st) st.textContent = msg;
+      },
       prompt: `Act as a strict high-school / board exam English & rhetoric evaluator.
 Topic: ${sess.topicName} (${sess.subjectName})
 Goal: ${sess.goal || 'Timed exam composition'}
@@ -711,6 +776,7 @@ ${JSON.stringify(payload)}`;
     prompt,
     jsonMode: true,
     useGrounding: false,
+    timeoutMs: 35000,
     temperature: 0.2
   });
 
@@ -750,6 +816,11 @@ ${JSON.stringify(payload)}`;
 
 export async function handleAIModalSubmit(form, showToast) {
   if (form.id === 'form-ai-problem-finder' && activeFinderCtx) {
+    if (activeFinderAbort) activeFinderAbort.abort();
+    const abortCtrl = new AbortController();
+    activeFinderAbort = abortCtrl;
+    const runId = ++activeFinderRunId;
+
     const outEl = document.getElementById('ai-finder-output');
     const runBtn = document.getElementById('btn-ai-finder-run');
     const focus = form.querySelector('#ai-finder-focus')?.value.trim() || '';
@@ -764,7 +835,15 @@ export async function handleAIModalSubmit(form, showToast) {
       runBtn.textContent = useGrounding ? 'Searching web & generating...' : 'Generating problems...';
     }
     if (outEl) {
-      outEl.innerHTML = `<div class="ai-loading-box">${useGrounding ? 'Searching Google & building targeted problems...' : 'Generating pillar-matched problems...'}</div>`;
+      outEl.innerHTML = `
+        <div class="ai-loading-box">
+          <div id="ai-finder-status">${useGrounding ? 'Searching Google & building targeted problems...' : 'Starting generation...'}</div>
+          <button type="button" id="btn-ai-finder-cancel" class="btn-ghost-sm danger" style="margin-top:8px;">Cancel</button>
+        </div>
+      `;
+      document.getElementById('btn-ai-finder-cancel')?.addEventListener('click', () => {
+        abortCtrl.abort();
+      });
     }
 
     try {
@@ -793,19 +872,35 @@ SOLUTION:
       const result = await callGemini({
         prompt,
         useGrounding,
-        temperature: 0.45
+        temperature: 0.45,
+        timeoutMs: 35000,
+        signal: abortCtrl.signal,
+        onStatus: (msg) => {
+          if (runId !== activeFinderRunId) return;
+          const st = document.getElementById('ai-finder-status');
+          if (st) st.textContent = msg;
+        }
       });
 
+      if (runId !== activeFinderRunId) return true;
       if (outEl) {
         outEl.innerHTML = renderProblemResultsHtml(result, !!ctx.locked);
       }
     } catch (err) {
-      if (outEl) outEl.innerHTML = `<div class="lock-notice">${esc(err.message || 'Generation failed.')}</div>`;
-      if (showToast) showToast(err.message || 'AI request failed.');
+      if (runId !== activeFinderRunId) return true;
+      if (err.cancelled) {
+        if (outEl) outEl.innerHTML = '<div class="card-meta" style="margin:0;">Generation cancelled.</div>';
+      } else {
+        if (outEl) outEl.innerHTML = `<div class="lock-notice">${esc(err.message || 'Generation failed.')}</div>`;
+        if (showToast) showToast(err.message || 'AI request failed.');
+      }
     } finally {
-      if (runBtn) {
-        runBtn.disabled = false;
-        runBtn.textContent = 'Generate / Find Targeted Problems';
+      if (runId === activeFinderRunId) {
+        activeFinderAbort = null;
+        if (runBtn) {
+          runBtn.disabled = false;
+          runBtn.textContent = 'Generate / Find Targeted Problems';
+        }
       }
     }
     return true;
@@ -814,6 +909,12 @@ SOLUTION:
   if (form.id === 'form-ai-hint') {
     const stuck = form.querySelector('#ai-hint-stuck')?.value.trim();
     if (!stuck) return true;
+
+    if (activeHintAbort) activeHintAbort.abort();
+    const abortCtrl = new AbortController();
+    activeHintAbort = abortCtrl;
+    const runId = ++activeHintRunId;
+
     const outEl = document.getElementById('ai-hint-output');
     const runBtn = document.getElementById('btn-ai-hint-run');
 
@@ -821,12 +922,29 @@ SOLUTION:
       runBtn.disabled = true;
       runBtn.textContent = 'Thinking...';
     }
-    if (outEl) outEl.innerHTML = '<div class="ai-loading-box">Crafting Socratic hints (no final answer)...</div>';
+    if (outEl) {
+      outEl.innerHTML = `
+        <div class="ai-loading-box">
+          <div id="ai-hint-status">Crafting Socratic hints (no final answer)...</div>
+          <button type="button" id="btn-ai-hint-cancel" class="btn-ghost-sm danger" style="margin-top:8px;">Cancel</button>
+        </div>
+      `;
+      document.getElementById('btn-ai-hint-cancel')?.addEventListener('click', () => {
+        abortCtrl.abort();
+      });
+    }
 
     try {
       const res = await callGemini({
         temperature: 0.35,
         useGrounding: false,
+        timeoutMs: 30000,
+        signal: abortCtrl.signal,
+        onStatus: (msg) => {
+          if (runId !== activeHintRunId) return;
+          const st = document.getElementById('ai-hint-status');
+          if (st) st.textContent = msg;
+        },
         prompt: `You are a strict Socratic tutor. The student has already cleared their Struggle Floor timer.
 Subject: ${form.dataset.sub} (Mode: ${form.dataset.mode})
 Topic: ${form.dataset.topic}
@@ -839,16 +957,25 @@ Do NOT give the full solution or final numerical answer. Return exactly 3 progre
 3. TRAP CHECK: The 1 boundary condition or hidden assumption to verify.`
       });
 
+      if (runId !== activeHintRunId) return true;
       if (outEl) {
         outEl.innerHTML = `<div class="ai-text-block">${esc(res.text)}</div>`;
       }
     } catch (err) {
-      if (outEl) outEl.innerHTML = `<div class="lock-notice">${esc(err.message || 'Hint failed.')}</div>`;
-      if (showToast) showToast(err.message || 'Hint request failed.');
+      if (runId !== activeHintRunId) return true;
+      if (err.cancelled) {
+        if (outEl) outEl.innerHTML = '<div class="card-meta" style="margin:0;">Hint request cancelled.</div>';
+      } else {
+        if (outEl) outEl.innerHTML = `<div class="lock-notice">${esc(err.message || 'Hint failed.')}</div>`;
+        if (showToast) showToast(err.message || 'Hint request failed.');
+      }
     } finally {
-      if (runBtn) {
-        runBtn.disabled = false;
-        runBtn.textContent = 'Get 3-Step Socratic Nudge (No Spoilers)';
+      if (runId === activeHintRunId) {
+        activeHintAbort = null;
+        if (runBtn) {
+          runBtn.disabled = false;
+          runBtn.textContent = 'Get 3-Step Socratic Nudge (No Spoilers)';
+        }
       }
     }
     return true;
