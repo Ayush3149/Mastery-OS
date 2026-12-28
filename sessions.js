@@ -850,8 +850,9 @@ export async function renderSessionRunner(state, dom) {
         <button type="button" id="btn-sess-errors" class="btn" data-sess-open-errors="1">Topic Errors (${activeErrCount})</button>
       </div>
 
-      <div style="margin-top:8px;">
-        <button type="button" id="btn-sess-hint" class="btn" data-sess-ai-hint="1" style="width:100%;">${notesLocked ? 'AI Hint (Locked)' : 'AI Struggle Hint'}</button>
+      <div class="sess-tools-row" style="margin-top:8px;">
+        <button type="button" class="btn" data-ai-finder="1" data-ai-top="${esc(sess.topicId)}" data-ai-pillar="${esc(sess.pillarKey)}" data-ai-scope="mastery">Problems / Search</button>
+        <button type="button" id="btn-sess-hint" class="btn" data-sess-ai-hint="1">${notesLocked ? 'AI Hint (Locked)' : 'AI Struggle Hint'}</button>
       </div>
     </div>
 
