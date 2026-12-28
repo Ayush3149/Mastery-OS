@@ -2221,3 +2221,38 @@ html, body {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.84em;
 }
+
+/* AI Problem Extras: Count Badges, Difficulty Controls & Error Log Link */
+.ai-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 5px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1;
+  background: rgba(167, 139, 250, 0.32);
+  color: #F5F3FF;
+  border: 1px solid rgba(196, 181, 253, 0.5);
+}
+
+.ai-gen-controls {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  margin-top: 8px;
+}
+
+.ai-prob-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
