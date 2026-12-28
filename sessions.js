@@ -1,6 +1,7 @@
 import { getOne, getByIndex, putOne, uid } from './db.js';
 import { PILLAR_TEMPLATES, getPillar4LockInfo, getTopicEvaluation } from './pillars.js';
 import { getErrorCooldown, applyErrorAction } from './errors.js';
+import { renderFinderBadge } from './ai.js';
 
 const GOAL_PLACEHOLDERS = {
   conceptual: 'e.g., Solve 4 friction problems cold without peeking',
@@ -851,7 +852,7 @@ export async function renderSessionRunner(state, dom) {
       </div>
 
       <div class="sess-tools-row" style="margin-top:8px;">
-        <button type="button" class="btn" data-ai-finder="1" data-ai-top="${esc(sess.topicId)}" data-ai-pillar="${esc(sess.pillarKey)}" data-ai-scope="mastery">Problems / Search</button>
+        <button type="button" class="btn" data-ai-finder="1" data-ai-top="${esc(sess.topicId)}" data-ai-pillar="${esc(sess.pillarKey)}" data-ai-scope="mastery">Problems / Search${renderFinderBadge('mastery', sess.topicId, sess.pillarKey)}</button>
         <button type="button" id="btn-sess-hint" class="btn" data-sess-ai-hint="1">${notesLocked ? 'AI Hint (Locked)' : 'AI Struggle Hint'}</button>
       </div>
     </div>
