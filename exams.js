@@ -1,6 +1,7 @@
 import { getAll, uid } from './db.js';
 import { MODE_META } from './pillars.js';
 import { evaluateTopicTriage, toLocalDateKey } from './reports.js';
+import { optimizeExamPillarsWithAI, hasAIKey } from './ai.js';
 
 const EXAMS_STORAGE_KEY = 'mastery_os_exams_v1';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -547,7 +548,15 @@ async function loadAcademicContext() {
     );
   }
 
-  return { acadSubs, chapters: chapters.filter((c) => acadSubIds.has(c.subjectId)), acadTopics, subMap, chMap, triageMap };
+  return {
+    acadSubs,
+    chapters: chapters.filter((c) => acadSubIds.has(c.subjectId)),
+    acadTopics,
+    subMap,
+    chMap,
+    triageMap,
+    errsByTopic
+  };
 }
 
 function interleaveDayBlocks(blocks) {
@@ -799,7 +808,6 @@ export async function renderExamPlannerView(state, dom) {
     return;
   }
 
-  // Case 1: Creating a brand-new exam plan
   if (state.examDraft?.isNew) {
     dom.elTitle.textContent = 'New Exam Plan';
     dom.elSub.textContent = 'Pick Syllabus & Datesheet';
@@ -821,7 +829,6 @@ export async function renderExamPlannerView(state, dom) {
     state.activeExamId = null;
   }
 
-  // Case 2: Exam Plans Hub (clean, no duplicate top-right +Plan button)
   if (!openProfile) {
     dom.elTitle.textContent = 'Exam Plans';
     dom.elSub.textContent = 'Academics · E1–E4 + Datesheet';
@@ -829,7 +836,6 @@ export async function renderExamPlannerView(state, dom) {
     return;
   }
 
-  // Case 3: Inside a single individual Exam Plan
   const tab = ['schedule', 'topics', 'setup'].includes(state.examViewTab) ? state.examViewTab : 'schedule';
   state.examViewTab = tab;
 
@@ -1133,6 +1139,7 @@ function buildScheduleHtml(profile, ctx, todayKey) {
     const eveWarn = (b.dLeft !== null && b.dLeft <= 1 && b.pillarKey === 'e1')
       || (isEve && b.pillarKey === 'e1');
     const tierCls = b.tri.tier === 'weak' ? 'badge-danger' : b.tri.tier === 'strong' ? 'badge-success' : 'badge-warn';
+    const supportsAI = ['e1', 'e2', 'e3'].includes(b.pillarKey);
 
     return `
       <div class="card exam-block-card triage-card-${esc(b.tri.tier)}">
@@ -1154,6 +1161,12 @@ function buildScheduleHtml(profile, ctx, todayKey) {
         <div class="exam-tasks-wrap">
           ${renderTaskCheckboxes(b.topId, b.sub.mode, b.pillarKey, b.tState)}
         </div>
+
+        ${supportsAI ? `
+          <div class="ai-pillar-row">
+            <button type="button" class="btn-ai-chip" data-ai-finder="1" data-ai-top="${esc(b.topId)}" data-ai-pillar="${esc(b.pillarKey)}" data-ai-scope="exam">AI Problems / Search</button>
+          </div>
+        ` : ''}
 
         <div class="exam-card-footer">
           <button type="button" class="btn-ghost-sm" data-exam-open-topic="${esc(b.topId)}" data-exam-sub="${esc(b.sub.id)}" data-exam-ch="${esc(b.tri.topic.chapterId)}">Open Main 5 Pillars</button>
@@ -1217,12 +1230,15 @@ function buildTopicsHtml(state, profile, ctx, todayKey) {
 
   let html = `
     <div class="card" style="margin-bottom:12px;">
-      <div class="card-top">
-        <div>
+      <div class="card-top" style="gap:10px; flex-wrap:wrap;">
+        <div style="min-width:0;">
           <h3 class="card-title">Per-Topic Pillar Assignments</h3>
-          <p class="card-meta" style="margin:4px 0 0;">Toggle E1–E4 pills to override manually. Checkboxes stay isolated from main Mastery.</p>
+          <p class="card-meta" style="margin:4px 0 0;">Toggle E1–E4 manually, or let Gemini optimize pillars from your live Mastery & Error Log stats.</p>
         </div>
-        <button type="button" class="btn-ghost-sm" data-exam-reset-auto="${esc(profile.id)}">Reset All to Auto</button>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; flex-shrink:0;">
+          <button type="button" class="btn-ai-chip" data-exam-ai-optimize="${esc(profile.id)}">Optimize with AI</button>
+          <button type="button" class="btn-ghost-sm" data-exam-reset-auto="${esc(profile.id)}">Reset Auto</button>
+        </div>
       </div>
     </div>
 
@@ -1291,6 +1307,7 @@ function buildTopicsHtml(state, profile, ctx, todayKey) {
             ${(tState.pillars || []).map((pk) => {
               const schedDate = tState.schedule?.[pk];
               const dateTag = schedDate ? formatDateNice(schedDate, todayKey) : 'Unscheduled';
+              const supportsAI = ['e1', 'e2', 'e3'].includes(pk);
               return `
                 <div class="exam-sub-pillar">
                   <div class="exam-sub-pillar-head">
@@ -1298,6 +1315,11 @@ function buildTopicsHtml(state, profile, ctx, todayKey) {
                     <span class="card-meta" style="margin:0;">${esc(dateTag)}</span>
                   </div>
                   ${renderTaskCheckboxes(topId, sub.mode, pk, tState)}
+                  ${supportsAI ? `
+                    <div class="ai-pillar-row" style="border-top:none; padding-top:4px;">
+                      <button type="button" class="btn-ai-chip" data-ai-finder="1" data-ai-top="${esc(topId)}" data-ai-pillar="${esc(pk)}" data-ai-scope="exam">AI Problems / Search</button>
+                    </div>
+                  ` : ''}
                 </div>
               `;
             }).join('')}
@@ -1494,7 +1516,37 @@ export async function handleExamsChange(e, state, showToast, render) {
 }
 
 export async function handleExamsClick(e, state, openModal, showToast, render) {
-  if (e.target.closest('[data-tri-tab]')) return false;
+  if (e.target.closest('[data-tri-tab], [data-ai-finder]')) return false;
+
+  const optBtn = e.target.closest('[data-exam-ai-optimize]');
+  if (optBtn) {
+    if (!hasAIKey()) {
+      showToast('Add your free Gemini API key in Settings first.');
+      return true;
+    }
+    const profiles = loadExamProfiles();
+    const profile = profiles.find((p) => p.id === optBtn.dataset.examAiOptimize);
+    if (!profile) return true;
+
+    const origText = optBtn.textContent;
+    optBtn.disabled = true;
+    optBtn.textContent = 'Optimizing...';
+    try {
+      const ctx = await loadAcademicContext();
+      const todayKey = toLocalDateKey();
+      ensureTopicsAssigned(profile, ctx.triageMap, ctx.subMap, todayKey);
+      const res = await optimizeExamPillarsWithAI(profile, { ...ctx, todayKey });
+      buildBackwardsSchedule(profile, ctx.triageMap, ctx.subMap, todayKey);
+      saveExamProfiles(profiles);
+      showToast(`AI optimized ${res.updatedCount} topic${res.updatedCount === 1 ? '' : 's'} & rebuilt schedule.`);
+      render();
+    } catch (err) {
+      showToast(err.message || 'AI optimization failed.');
+      optBtn.disabled = false;
+      optBtn.textContent = origText;
+    }
+    return true;
+  }
 
   const pickBtn = e.target.closest('[data-open-date-picker]');
   if (pickBtn) {
