@@ -4,13 +4,21 @@ const AI_CONFIG_KEY = 'mastery_os_ai_v1';
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export const AI_MODELS = [
-  { id: 'gemini-helium', label: 'Gemini Helium (Recommended · Fast & Smart)' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Fastest · High Free Quota)' },
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Balanced Reasoning)' },
-  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Deepest Reasoning)' }
+  { id: 'gemma-4-31b-it', label: 'Gemma 4 31B (Free · High Daily Quota)' },
+  { id: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B MoE (Free · Faster)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Fast)' },
+  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (Backup Lite)' },
+  { id: 'gemini-helium', label: 'Gemini Helium (Smart · General Purpose)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Balanced)' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Paid Tier · Deepest)' }
 ];
 
 const PILLAR_FINDER_META = {
+  p1: {
+    label: 'P1 · Foundation Checks',
+    searchSuffix: 'conceptual understanding basic questions NCERT',
+    aiGoal: 'Create 3 concise conceptual sanity-check questions (definitions, why-it-works checks, and 1 basic worked example) to verify foundational understanding.'
+  },
   p2: {
     label: 'P2 · Application Drills',
     searchSuffix: 'standard practice problems with solutions',
@@ -21,10 +29,20 @@ const PILLAR_FINDER_META = {
     searchSuffix: 'tricky conceptual edge case problems JEE',
     aiGoal: 'Create 3 challenging conceptual problems that expose boundary conditions, non-obvious assumptions, or common textbook traps.'
   },
+  p4: {
+    label: 'P4 · Cold Recall Drills',
+    searchSuffix: 'mixed revision questions PYQ',
+    aiGoal: 'Create 3 crisp cold-recall problems to verify retention without giving away hints in the prompt wording.'
+  },
   p5: {
     label: 'P5 · Multi-Concept Synthesis',
     searchSuffix: 'advanced multi-concept synthesis problems JEE Advanced',
     aiGoal: 'Create 3 advanced synthesis problems combining this topic with adjacent concepts from the same subject (olympiad / JEE Advanced / deep analytical level).'
+  },
+  custom: {
+    label: 'Custom Practice Finder',
+    searchSuffix: 'practice exercises examples',
+    aiGoal: 'Create 3 targeted practice exercises or drills matching this topic, ordered from accessible to challenging.'
   },
   e1: {
     label: 'E1 · Worked-Example Fading',
@@ -57,16 +75,16 @@ function esc(str = '') {
 export function getAIConfig() {
   try {
     const raw = localStorage.getItem(AI_CONFIG_KEY);
-    if (!raw) return { apiKey: '', model: 'gemini-helium', useGrounding: false };
+    if (!raw) return { apiKey: '', model: 'gemma-4-31b-it', useGrounding: false };
     const parsed = JSON.parse(raw);
-    const validModel = AI_MODELS.some((m) => m.id === parsed.model) ? parsed.model : 'gemini-helium';
+    const validModel = AI_MODELS.some((m) => m.id === parsed.model) ? parsed.model : 'gemma-4-31b-it';
     return {
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
       model: validModel,
       useGrounding: !!parsed.useGrounding
     };
   } catch {
-    return { apiKey: '', model: 'gemini-helium', useGrounding: false };
+    return { apiKey: '', model: 'gemma-4-31b-it', useGrounding: false };
   }
 }
 
@@ -103,7 +121,7 @@ export async function callGemini({
     throw new Error('Add your Gemini API key in Settings first.');
   }
 
-  const model = modelOverride || cfg.model || 'gemini-helium';
+  const model = modelOverride || cfg.model || 'gemma-4-31b-it';
   const url = `${API_BASE}/${encodeURIComponent(model)}:generateContent`;
 
   const parts = [];
@@ -120,7 +138,7 @@ export async function callGemini({
   };
 
   if (systemInstruction) {
-    body.system_instruction = { parts: [{ text: systemInstruction }] };
+    body.system_instruction = { role: 'system', parts: [{ text: systemInstruction }] };
   }
 
   if (useGrounding && !jsonMode) {
@@ -146,16 +164,21 @@ export async function callGemini({
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = data?.error?.message || `HTTP ${res.status}`;
+    const shortMsg = msg.replace(/\s+/g, ' ').slice(0, 180);
+
     if (res.status === 401 || res.status === 403) {
-      throw new Error(`API key rejected (${msg}). Check your key in Settings.`);
+      throw new Error(`API key rejected (${shortMsg}). Check your key in Settings.`);
+    }
+    if (useGrounding && (res.status === 429 || res.status === 400 || /grounding|search|tier|billing|tool|not supported/i.test(msg))) {
+      throw new Error(`Google Search Grounding needs a Paid Tier key (${shortMsg}). Uncheck Live Google Search to use Free Tier generation.`);
     }
     if (res.status === 429) {
-      throw new Error('Rate limit hit. Wait ~30s and retry, or switch to Gemini 3.5 Flash-Lite in Settings.');
+      if (/limit:\s*0/i.test(msg)) {
+        throw new Error(`Free-tier quota is 0 for ${model} on this project (${shortMsg}). Switch to Gemma 4 31B in Settings, or check aistudio.google.com/rate-limit.`);
+      }
+      throw new Error(`429 Quota/Rate Limit on ${model}: ${shortMsg}. Try Gemma 4 31B in Settings or wait a moment.`);
     }
-    if (useGrounding && /grounding|search|tier|billing|tool|not supported/i.test(msg)) {
-      throw new Error(`Google Search Grounding requires a Paid Tier API key (${msg}). Uncheck Web Search to use Free Tier generation.`);
-    }
-    throw new Error(`Gemini error: ${msg}`);
+    throw new Error(`API error (${res.status} on ${model}): ${shortMsg}`);
   }
 
   const candidate = data?.candidates?.[0];
@@ -168,7 +191,7 @@ export async function callGemini({
 
   if (!text) {
     const reason = candidate?.finishReason || 'Empty response';
-    throw new Error(`Gemini returned no text (${reason}).`);
+    throw new Error(`Model returned no text (${reason}).`);
   }
 
   const gm = candidate?.groundingMetadata || null;
@@ -232,7 +255,7 @@ export function renderAISettingsCard() {
         ${statusBadge}
       </div>
       <p class="card-meta" style="margin:0 0 12px;">
-        Your key stays strictly in this browser's <code>localStorage</code> and is <strong>never</strong> included in exported JSON backups. Free Google AI Studio keys power Problem Generation, OCR, Pillar Optimization, Hints, and Draft Critique.
+        Your key stays strictly in this browser's <code>localStorage</code> and is <strong>never</strong> included in exported JSON backups. On a Free Tier key, <strong>Gemma 4 31B</strong> gives the highest free daily quota.
       </p>
 
       <form id="form-ai-settings">
@@ -276,7 +299,7 @@ export function renderAISettingsCard() {
 export async function handleAISettingsSubmit(form, showToast, render) {
   if (form.id !== 'form-ai-settings') return false;
   const apiKey = form.querySelector('#ai-api-key')?.value.trim() || '';
-  const model = form.querySelector('#ai-model-sel')?.value || 'gemini-helium';
+  const model = form.querySelector('#ai-model-sel')?.value || 'gemma-4-31b-it';
   const useGrounding = !!form.querySelector('#ai-grounding-chk')?.checked;
   saveAIConfig({ apiKey, model, useGrounding });
   showToast(apiKey ? 'AI settings saved locally.' : 'AI settings saved (no key set).');
@@ -308,7 +331,7 @@ export async function handleAISettingsClick(e, showToast, render) {
   const testBtn = e.target.closest('[data-ai-test-key]');
   if (testBtn) {
     const inpKey = document.getElementById('ai-api-key')?.value.trim() || '';
-    const selModel = document.getElementById('ai-model-sel')?.value || 'gemini-helium';
+    const selModel = document.getElementById('ai-model-sel')?.value || 'gemma-4-31b-it';
     const chkGround = !!document.getElementById('ai-grounding-chk')?.checked;
     if (inpKey) saveAIConfig({ apiKey: inpKey, model: selModel, useGrounding: chkGround });
     if (!hasAIKey()) {
@@ -496,7 +519,7 @@ export async function openProblemFinderModal(opts, openModal) {
       ${cfg.apiKey ? `
         <label class="ai-toggle-row" style="margin-bottom:10px;">
           <input id="ai-finder-grounding" type="checkbox" ${cfg.useGrounding ? 'checked' : ''} />
-          <span class="card-meta" style="margin:0;">Use Live Google Search Grounding (Paid Tier key · fetches real web PYQs)</span>
+          <span class="card-meta" style="margin:0;">Use Live Google Search Grounding (Paid Tier key only · leave unchecked on Free Tier)</span>
         </label>
         <button id="btn-ai-finder-run" type="submit" class="btn btn-primary">Generate / Find Targeted Problems</button>
       ` : `
