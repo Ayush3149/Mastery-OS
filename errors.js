@@ -1,4 +1,5 @@
 import { getAll, getOne, putOne, deleteOne, uid } from './db.js';
+import { extractTextFromImage, hasAIKey } from './ai.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -302,7 +303,12 @@ export async function renderErrorsView(state, dom) {
         </div>
         ${err.question ? `<div class="err-block"><div class="err-label">Question / Source</div><div class="err-subtext">${esc(err.question)}</div></div>` : ''}
         ${err.fix ? `<div class="err-block"><div class="err-label">Breakthrough / Fix</div><div class="err-subtext">${esc(err.fix)}</div></div>` : ''}
-        ${err.imageData ? `<img class="err-thumb" src="${err.imageData}" alt="Error photo" data-toggle-thumb="1" />` : ''}
+        ${err.imageData ? `
+          <img class="err-thumb" src="${err.imageData}" alt="Error photo" data-toggle-thumb="1" />
+          <div class="ai-ocr-row">
+            <button type="button" class="btn-ai-chip" data-err-ocr-saved="${esc(err.id)}">Extract Text (OCR)</button>
+          </div>
+        ` : ''}
 
         <div class="err-actions-row">
           ${err.archived ? `
@@ -382,7 +388,10 @@ function renderErrorPhotoPreview() {
   box.innerHTML = `
     <div class="photo-thumb-wrap">
       <img class="err-thumb" src="${pendingErrorPhoto}" alt="Selected photo" data-toggle-thumb="1" />
-      <button type="button" class="btn-ghost-sm danger" data-clear-err-photo="1" style="margin-top:6px;">Remove Photo</button>
+      <div class="ai-ocr-row">
+        <button type="button" class="btn-ai-chip" data-err-ocr-pending="1">Extract Text (OCR)</button>
+        <button type="button" class="btn-ghost-sm danger" data-clear-err-photo="1">Remove Photo</button>
+      </div>
     </div>
   `;
 }
@@ -553,7 +562,34 @@ export function handleErrorModalInput(e) {
   `).join('');
 }
 
-export function handleErrorModalClick(e) {
+export async function handleErrorModalClick(e, showToast) {
+  const ocrBtn = e.target.closest('[data-err-ocr-pending]');
+  if (ocrBtn) {
+    if (!pendingErrorPhoto) return true;
+    if (!hasAIKey()) {
+      if (showToast) showToast('Add your free Gemini API key in Settings to use OCR.');
+      return true;
+    }
+    const orig = ocrBtn.textContent;
+    ocrBtn.disabled = true;
+    ocrBtn.textContent = 'Extracting...';
+    try {
+      const res = await extractTextFromImage(pendingErrorPhoto, 'exam question or mistake work');
+      const qEl = document.getElementById('err-question');
+      if (qEl) {
+        qEl.value = qEl.value.trim() ? `${qEl.value.trim()}\n\n${res.text}` : res.text;
+        qEl.focus();
+      }
+      if (showToast) showToast('Text extracted into Question field (photo kept).');
+    } catch (err) {
+      if (showToast) showToast(err.message || 'OCR failed.');
+    } finally {
+      ocrBtn.disabled = false;
+      ocrBtn.textContent = orig;
+    }
+    return true;
+  }
+
   if (e.target.closest('[data-toggle-err-search]')) {
     const wrap = document.getElementById('err-search-wrap');
     if (wrap) {
@@ -634,6 +670,34 @@ export async function handleErrorSubmit(form, closeModal, showToast, render) {
 }
 
 export async function handleErrorClick(e, state, openModal, showToast, render) {
+  const ocrSaved = e.target.closest('[data-err-ocr-saved]');
+  if (ocrSaved) {
+    if (!hasAIKey()) {
+      showToast('Add your free Gemini API key in Settings to use OCR.');
+      return true;
+    }
+    const err = await getOne('errors', ocrSaved.dataset.errOcrSaved);
+    if (!err?.imageData) return true;
+
+    const orig = ocrSaved.textContent;
+    ocrSaved.disabled = true;
+    ocrSaved.textContent = 'Extracting...';
+    try {
+      const res = await extractTextFromImage(err.imageData, 'error log question or handwritten work');
+      err.question = err.question?.trim()
+        ? `${err.question.trim()}\n\n[OCR]\n${res.text}`
+        : res.text;
+      await putOne('errors', err);
+      showToast('Text extracted into Question field (photo kept).');
+      render();
+    } catch (errObj) {
+      showToast(errObj.message || 'OCR failed.');
+      ocrSaved.disabled = false;
+      ocrSaved.textContent = orig;
+    }
+    return true;
+  }
+
   const thumb = e.target.closest('[data-toggle-thumb]');
   if (thumb) {
     thumb.classList.toggle('expanded');
