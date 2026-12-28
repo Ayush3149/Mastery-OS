@@ -24,6 +24,14 @@ const FREE_FALLBACK_CHAIN = [
   'gemini-3.1-flash-lite'
 ];
 
+const DIFFICULTY_OPTS = [
+  { id: 'auto', label: 'Auto (Default)', prompt: '' },
+  { id: 'warmup', label: 'Warm-up', prompt: 'Warm-up level (accessible single-concept confidence builders, minimal algebra)' },
+  { id: 'standard', label: 'Standard', prompt: 'Standard level (typical NCERT / board / textbook exam standard)' },
+  { id: 'hard', label: 'Hard', prompt: 'Hard / Tricky level (multi-step reasoning, subtle boundary conditions and traps)' },
+  { id: 'olympiad', label: 'Olympiad', prompt: 'Olympiad / JEE Advanced level (deep analytical, non-routine synthesis)' }
+];
+
 const PILLAR_FINDER_META = {
   p1: {
     label: 'P1 · Foundation Checks',
@@ -95,7 +103,7 @@ const LATEX_SYMBOLS = {
   Leftarrow: '⇐', Leftrightarrow: '⇔', iff: '⇔', mapsto: '↦',
   rightleftharpoons: '⇌', uparrow: '↑', downarrow: '↓',
   ldots: '…', cdots: '⋯', dots: '…', vdots: '⋮',
-  hbar: 'ℏ', angstrom: 'Å', micro: 'μ', ohm: 'Ω',
+  angstrom: 'Å', micro: 'μ', ohm: 'Ω',
   Re: 'Re', Im: 'Im', land: '∧', lor: '∨', lnot: '¬', neg: '¬'
 };
 
@@ -119,6 +127,7 @@ let activeFinderAbort = null;
 let activeFinderRunId = 0;
 let activeFinderFilter = 'all';
 let activeFinderNewIds = new Set();
+let activeFinderForm = { focus: '', count: '3', difficulty: 'auto', useGrounding: false };
 let activeHintAbort = null;
 let activeHintRunId = 0;
 
@@ -370,7 +379,6 @@ function parseLatexNode(str, inMath = false, depth = 0) {
         continue;
       }
 
-      // Single-char escapes like \,, \;, \!, \{, \}, \%, \$, \_, \(, \), \[, \]
       const next = str[i + 1];
       if (!next) {
         i++;
@@ -464,7 +472,6 @@ function parseLatexNode(str, inMath = false, depth = 0) {
 export function formatMathText(raw = '') {
   let s = String(raw || '').replace(/\r\n/g, '\n');
 
-  // 1. Stash fenced code blocks and inline code so Python/CS syntax is untouched
   const codeSlots = [];
   const stashCode = (html) => {
     const token = `\uE000CODE${codeSlots.length}\uE001`;
@@ -476,10 +483,8 @@ export function formatMathText(raw = '') {
   );
   s = s.replace(/`([^`\n]+)`/g, (_, code) => stashCode(`<code class="ai-inline-code">${esc(code)}</code>`));
 
-  // 2. Escape HTML safely
   s = esc(s);
 
-  // 3. Stash display and inline math expressions
   const mathSlots = [];
   const stashMath = (html, isDisplay = false) => {
     const token = `\uE000${isDisplay ? 'DMATH' : 'IMATH'}${mathSlots.length}\uE001`;
@@ -497,26 +502,21 @@ export function formatMathText(raw = '') {
     stashMath(`<span class="ai-math">${parseLatexNode(expr.trim(), true, 0)}</span>`, false)
   );
   s = s.replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (match, expr) => {
-    // Keep normal currency spans like "$5 and $10" untouched
     if (/^\d+(?:[.,]\d+)?\s+[a-z]{2,}/i.test(expr) && !/[\\^_=+×÷·]|&lt;|&gt;/.test(expr)) {
       return match;
     }
     return stashMath(`<span class="ai-math">${parseLatexNode(expr.trim(), true, 0)}</span>`, false);
   });
 
-  // 4. Clean any stray LaTeX commands in prose without breaking snake_case/sets
   s = parseLatexNode(s, false, 0);
 
-  // 5. Lightweight Markdown formatting
   s = s.replace(/^#{1,4}\s+(.+)$/gm, '<strong>$1</strong>');
   s = s.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/(^|[\s(])\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?=[\s.,;:!?)']|$)/g, '$1<em>$2</em>');
 
-  // 6. Collapse newlines directly bordering display blocks and convert remaining \n to <br>
   s = s.replace(/\n*(\uE000DMATH\d+\uE001)\n*/g, '$1');
   s = s.replace(/\n/g, '<br>');
 
-  // 7. Restore stashed math and code slots
   s = s.replace(/\uE000[DI]MATH(\d+)\uE001/g, (_, idx) => mathSlots[Number(idx)] || '');
   s = s.replace(/\uE000CODE(\d+)\uE001/g, (_, idx) => codeSlots[Number(idx)] || '');
 
@@ -615,6 +615,52 @@ function setSavedList(key, list) {
   if (!list.length) delete bank[key];
   else bank[key] = list;
   return saveAllSavedProblems(bank);
+}
+
+export function getSavedProblemCount(scope, topicId, pillarKey) {
+  if (!topicId || !pillarKey) return 0;
+  return getSavedList(makeFinderKey({ scope, topicId, pillarKey })).length;
+}
+
+export function renderFinderBadge(scope, topicId, pillarKey) {
+  const count = getSavedProblemCount(scope, topicId, pillarKey);
+  return count > 0 ? `<span class="ai-count-badge">${count}</span>` : '';
+}
+
+function syncFinderCountBadges(scope, topicId, pillarKey) {
+  if (!topicId || !pillarKey) return;
+  const targetScope = scope || 'mastery';
+  const count = getSavedProblemCount(targetScope, topicId, pillarKey);
+  document.querySelectorAll('[data-ai-finder]').forEach((btn) => {
+    const match = btn.dataset.aiTop === topicId
+      && btn.dataset.aiPillar === pillarKey
+      && (btn.dataset.aiScope || 'mastery') === targetScope;
+    if (!match) return;
+    let badge = btn.querySelector('.ai-count-badge');
+    if (count > 0) {
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'ai-count-badge';
+        btn.appendChild(badge);
+      }
+      badge.textContent = String(count);
+    } else if (badge) {
+      badge.remove();
+    }
+  });
+}
+
+export function getSavedProblemErrorPayload(probId) {
+  if (!activeFinderCtx) return null;
+  const list = getSavedList(activeFinderCtx.storeKey);
+  const item = list.find((p) => p.id === probId);
+  if (!item) return null;
+  const cleanTitle = cleanMathToPlain(item.title || 'AI Problem');
+  const cleanPrompt = cleanMathToPlain(item.prompt || '');
+  return {
+    topicId: activeFinderCtx.topicId || null,
+    question: cleanPrompt ? `${cleanTitle}\n\n${cleanPrompt}` : cleanTitle
+  };
 }
 
 function parseDataUrl(dataUrl) {
@@ -1042,30 +1088,37 @@ function buildSearchLinksHtml(links) {
   `;
 }
 
-function buildFinderFormHtml(ctx, hasSaved) {
+function buildFinderFormHtml(hasSaved) {
   const cfg = getAIConfig();
   const btnText = hasSaved ? '+ Generate More (Avoid Duplicates)' : 'Generate / Find Targeted Problems';
   return `
     <form id="form-ai-problem-finder" class="ai-gen-card">
       <div class="err-label" style="margin-bottom:8px;">${hasSaved ? 'Generate More Problems' : 'Generate Targeted Problems'}</div>
-      <div class="ai-gen-row">
+      <div class="field" style="margin-bottom:0;">
+        <label for="ai-finder-focus">Specific Focus (Optional)</label>
+        <input id="ai-finder-focus" class="input" type="text" placeholder="e.g., rolling without slipping, acidic KMnO4" value="${esc(activeFinderForm.focus)}" />
+      </div>
+
+      <div class="ai-gen-controls">
         <div class="field" style="flex:1; margin-bottom:0;">
-          <label for="ai-finder-focus">Specific Focus (Optional)</label>
-          <input id="ai-finder-focus" class="input" type="text" placeholder="e.g., rolling without slipping, acidic KMnO4" />
+          <label for="ai-finder-difficulty">Difficulty</label>
+          <select id="ai-finder-difficulty" class="select">
+            ${DIFFICULTY_OPTS.map((d) => `<option value="${esc(d.id)}" ${activeFinderForm.difficulty === d.id ? 'selected' : ''}>${esc(d.label)}</option>`).join('')}
+          </select>
         </div>
         <div class="field ai-count-field" style="margin-bottom:0;">
           <label for="ai-finder-count">Count</label>
           <select id="ai-finder-count" class="select">
-            <option value="2">2 (Fastest)</option>
-            <option value="3" selected>3</option>
-            <option value="5">5</option>
+            <option value="2" ${activeFinderForm.count === '2' ? 'selected' : ''}>2 (Fastest)</option>
+            <option value="3" ${activeFinderForm.count === '3' ? 'selected' : ''}>3</option>
+            <option value="5" ${activeFinderForm.count === '5' ? 'selected' : ''}>5</option>
           </select>
         </div>
       </div>
 
       ${cfg.apiKey ? `
         <label class="ai-toggle-row" style="margin:10px 0;">
-          <input id="ai-finder-grounding" type="checkbox" ${cfg.useGrounding ? 'checked' : ''} />
+          <input id="ai-finder-grounding" type="checkbox" ${activeFinderForm.useGrounding ? 'checked' : ''} />
           <span class="card-meta" style="margin:0;">Use Live Google Search Grounding (Paid Tier key only · leave unchecked on Free Tier)</span>
         </label>
         <button id="btn-ai-finder-run" type="submit" class="btn btn-primary">${btnText}</button>
@@ -1130,7 +1183,6 @@ function buildSavedProblemsHtml(ctx, list) {
           <div class="ai-prob-actions">
             ${isNew ? '<span class="badge badge-success">NEW</span>' : ''}
             ${item.difficulty ? `<span class="badge">${esc(item.difficulty)}</span>` : ''}
-            <button type="button" class="btn-ghost-sm" data-prob-copy="${esc(item.id)}" title="Copy question text">Copy</button>
             <button type="button" class="btn-ghost-sm danger" data-prob-del="${esc(item.id)}" aria-label="Delete problem">&times;</button>
           </div>
         </div>
@@ -1152,6 +1204,10 @@ function buildSavedProblemsHtml(ctx, list) {
           `
         ) : ''}
         ${renderGroundingBlock(item.grounding)}
+        <div class="ai-prob-footer">
+          <button type="button" class="btn-ghost-sm" data-prob-to-error="${esc(item.id)}">Send to Error Log</button>
+          <button type="button" class="btn-ghost-sm" data-prob-copy="${esc(item.id)}" title="Copy question text">Copy</button>
+        </div>
       </div>
     `;
   }
@@ -1176,7 +1232,7 @@ function renderFinderRoot() {
 
   if (hasSaved) {
     html += buildSavedProblemsHtml(ctx, list);
-    html += buildFinderFormHtml(ctx, true);
+    html += buildFinderFormHtml(true);
     html += `
       <details class="ai-spoiler" style="margin-top:12px;">
         <summary>Always-Free Smart Web Search Links</summary>
@@ -1189,7 +1245,7 @@ function renderFinderRoot() {
         <div class="err-label" style="margin-bottom:6px;">Always-Free Smart Web Search</div>
         ${buildSearchLinksHtml(links)}
       </div>
-      ${buildFinderFormHtml(ctx, false)}
+      ${buildFinderFormHtml(false)}
     `;
   }
 
@@ -1197,7 +1253,26 @@ function renderFinderRoot() {
 }
 
 function bindFinderRootEvents(root) {
+  root.addEventListener('input', (e) => {
+    if (e.target.id === 'ai-finder-focus') {
+      activeFinderForm.focus = e.target.value;
+    }
+  });
+
   root.addEventListener('change', (e) => {
+    if (e.target.id === 'ai-finder-count') {
+      activeFinderForm.count = e.target.value;
+      return;
+    }
+    if (e.target.id === 'ai-finder-difficulty') {
+      activeFinderForm.difficulty = e.target.value;
+      return;
+    }
+    if (e.target.id === 'ai-finder-grounding') {
+      activeFinderForm.useGrounding = e.target.checked;
+      return;
+    }
+
     const chk = e.target.closest('[data-prob-solved]');
     if (!chk || !activeFinderCtx) return;
     const id = chk.dataset.probSolved;
@@ -1232,6 +1307,7 @@ function bindFinderRootEvents(root) {
       const next = getSavedList(activeFinderCtx.storeKey).filter((p) => p.id !== id);
       activeFinderNewIds.delete(id);
       setSavedList(activeFinderCtx.storeKey, next);
+      syncFinderCountBadges(activeFinderCtx.scope, activeFinderCtx.topicId, activeFinderCtx.pillarKey);
       renderFinderRoot();
       return;
     }
@@ -1241,6 +1317,7 @@ function bindFinderRootEvents(root) {
       activeFinderNewIds.clear();
       activeFinderFilter = 'all';
       setSavedList(activeFinderCtx.storeKey, []);
+      syncFinderCountBadges(activeFinderCtx.scope, activeFinderCtx.topicId, activeFinderCtx.pillarKey);
       renderFinderRoot();
       return;
     }
@@ -1288,6 +1365,12 @@ export async function openProblemFinderModal(opts, openModal) {
   activeFinderCtx = ctx;
   activeFinderFilter = 'all';
   activeFinderNewIds = new Set();
+  activeFinderForm = {
+    focus: '',
+    count: '3',
+    difficulty: 'auto',
+    useGrounding: !!getAIConfig().useGrounding
+  };
 
   const pMeta = PILLAR_FINDER_META[ctx.pillarKey] || PILLAR_FINDER_META.p2;
   openModal(`${pMeta.label} · Practice Finder`, '<div id="ai-finder-root"></div>');
@@ -1501,8 +1584,17 @@ export async function handleAIModalSubmit(form, showToast) {
     const runBtn = document.getElementById('btn-ai-finder-run');
     const focus = form.querySelector('#ai-finder-focus')?.value.trim() || '';
     const count = Math.max(1, Math.min(5, Number(form.querySelector('#ai-finder-count')?.value) || 3));
+    const diffId = form.querySelector('#ai-finder-difficulty')?.value || 'auto';
+    const diffOpt = DIFFICULTY_OPTS.find((d) => d.id === diffId) || DIFFICULTY_OPTS[0];
     const useGrounding = !!form.querySelector('#ai-finder-grounding')?.checked;
     const pMeta = PILLAR_FINDER_META[ctx.pillarKey] || PILLAR_FINDER_META.p2;
+
+    activeFinderForm = {
+      focus,
+      count: String(count),
+      difficulty: diffOpt.id,
+      useGrounding
+    };
 
     const errSummary = (ctx.activeErrors || []).slice(0, 4).map((e) => `- [${e.tag}] ${e.trap}`).join('\n');
     const prevTitles = existingList.slice(-14).map((p, i) => `- ${i + 1}. ${p.title}`).join('\n');
@@ -1528,6 +1620,7 @@ export async function handleAIModalSubmit(form, showToast) {
 Chapter: ${ctx.chapterName}
 Topic: ${ctx.topicName}
 Stage: ${pMeta.label} (${ctx.scope === 'exam' ? 'Exam Triage Mode' : 'Main Mastery Mode'})
+${diffOpt.prompt ? `Difficulty override: ${diffOpt.prompt}. Keep every generated problem at this level.` : ''}
 ${focus ? `Student focus request: ${focus}` : ''}
 ${errSummary ? `Student's active logged traps on this topic:\n${errSummary}` : ''}
 ${prevTitles ? `ALREADY GENERATED (DO NOT repeat, reword, or trivially renumber these — create completely fresh scenarios/sub-cases):\n${prevTitles}` : ''}
@@ -1539,7 +1632,7 @@ ${FORMAT_RULE_PROMPT}
 Format EVERY item strictly using these exact delimiters so the app can hide hints and solutions behind spoiler toggles:
 [ITEM]
 TITLE: <short problem title>
-DIFFICULTY: <e.g., Standard / Tricky / PYQ / Worked Example>
+DIFFICULTY: <${diffOpt.id === 'auto' ? 'e.g., Standard / Tricky / PYQ / Worked Example' : diffOpt.label}>
 PROMPT:
 <full problem statement>
 HINT:
@@ -1565,14 +1658,14 @@ SOLUTION:
       const now = Date.now();
       const newRecords = (parsed.length ? parsed : [{
         title: `${pMeta.label.split(' · ')[0]} Set (${new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
-        difficulty: '',
+        difficulty: diffOpt.id === 'auto' ? '' : diffOpt.label,
         prompt: result.text,
         hint: '',
         solution: ''
       }]).map((item, idx) => ({
         id: `prob_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
         title: item.title,
-        difficulty: item.difficulty,
+        difficulty: item.difficulty || (diffOpt.id === 'auto' ? '' : diffOpt.label),
         prompt: item.prompt,
         hint: item.hint,
         solution: item.solution,
@@ -1582,9 +1675,9 @@ SOLUTION:
         grounding: idx === 0 ? result.grounding : null
       }));
 
-      // Save even if modal was closed mid-generation
       const updated = [...getSavedList(ctx.storeKey), ...newRecords];
       setSavedList(ctx.storeKey, updated);
+      syncFinderCountBadges(ctx.scope, ctx.topicId, ctx.pillarKey);
 
       const isStillOpen = activeFinderCtx && activeFinderCtx.storeKey === ctx.storeKey && document.getElementById('ai-finder-root');
       if (isStillOpen && runId === activeFinderRunId) {
