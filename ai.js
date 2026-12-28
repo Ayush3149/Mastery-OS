@@ -1,6 +1,7 @@
 import { getOne, getByIndex } from './db.js';
 
 const AI_CONFIG_KEY = 'mastery_os_ai_v1';
+const AI_PROBLEMS_KEY = 'mastery_os_ai_problems_v1';
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export const AI_MODELS = [
@@ -27,53 +28,97 @@ const PILLAR_FINDER_META = {
   p1: {
     label: 'P1 · Foundation Checks',
     searchSuffix: 'conceptual understanding basic questions NCERT',
-    aiGoal: 'Create 3 concise conceptual sanity-check questions (definitions, why-it-works checks, and 1 basic worked example) to verify foundational understanding.'
+    goalNoun: 'concise conceptual sanity-check questions (definitions, why-it-works checks, and 1 basic worked example) to verify foundational understanding'
   },
   p2: {
     label: 'P2 · Application Drills',
     searchSuffix: 'standard practice problems with solutions',
-    aiGoal: 'Create 3 progressive standard-to-tricky application problems (easy -> medium -> exam standard) testing direct principle application without hidden multi-chapter twists.'
+    goalNoun: 'progressive standard-to-tricky application problems (easy -> medium -> exam standard) testing direct principle application without hidden multi-chapter twists'
   },
   p3: {
     label: 'P3 · Struggle & Edge Cases',
     searchSuffix: 'tricky conceptual edge case problems JEE',
-    aiGoal: 'Create 3 challenging conceptual problems that expose boundary conditions, non-obvious assumptions, or common textbook traps.'
+    goalNoun: 'challenging conceptual problems that expose boundary conditions, non-obvious assumptions, or common textbook traps'
   },
   p4: {
     label: 'P4 · Cold Recall Drills',
     searchSuffix: 'mixed revision questions PYQ',
-    aiGoal: 'Create 3 crisp cold-recall problems to verify retention without giving away hints in the prompt wording.'
+    goalNoun: 'crisp cold-recall problems to verify retention without giving away hints in the prompt wording'
   },
   p5: {
     label: 'P5 · Multi-Concept Synthesis',
     searchSuffix: 'advanced multi-concept synthesis problems JEE Advanced',
-    aiGoal: 'Create 3 advanced synthesis problems combining this topic with adjacent concepts from the same subject (olympiad / JEE Advanced / deep analytical level).'
+    goalNoun: 'advanced synthesis problems combining this topic with adjacent concepts from the same subject (olympiad / JEE Advanced / deep analytical level)'
   },
   custom: {
     label: 'Custom Practice Finder',
     searchSuffix: 'practice exercises examples',
-    aiGoal: 'Create 3 targeted practice exercises or drills matching this topic, ordered from accessible to challenging.'
+    goalNoun: 'targeted practice exercises or drills matching this topic, ordered from accessible to challenging'
   },
   e1: {
     label: 'E1 · Worked-Example Fading',
     searchSuffix: 'important worked examples derivations exam questions',
-    aiGoal: 'Provide 2 concise, high-yield worked examples (with full step-by-step skeleton) AND 1 partially solved completion problem where the final steps are left blank for the student to finish cold.'
+    goalNoun: 'concise high-yield worked examples (with step-by-step skeleton) including 1 partially solved completion problem where the final steps are left blank to finish cold'
   },
   e2: {
     label: 'E2 · Isomorphic Error Traps',
     searchSuffix: 'common mistakes trap questions PYQ',
-    aiGoal: 'Create 3 isomorphic trap problems specifically engineered to trigger the student’s logged mistakes/relapses (or the top recurring boundary/sign/exception traps in this topic if no errors are logged).'
+    goalNoun: 'isomorphic trap problems specifically engineered to trigger the student’s logged mistakes/relapses (or the top recurring boundary/sign/exception traps in this topic if no errors are logged)'
   },
   e3: {
     label: 'E3 · Timed Exam Simulation',
     searchSuffix: 'previous year exam questions PYQ timed test',
-    aiGoal: 'Build a timed exam-format mixed drill of 3 high-probability exam / PYQ-style questions with mark weightage and strict target time in minutes.'
+    goalNoun: 'timed exam-format mixed drill questions (PYQ-style) with mark weightage and strict target time in minutes'
   }
 };
+
+const LATEX_SYMBOLS = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε',
+  zeta: 'ζ', eta: 'η', theta: 'θ', vartheta: 'ϑ', iota: 'ι', kappa: 'κ',
+  lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', varpi: 'ϖ', rho: 'ρ',
+  varrho: 'ρ', sigma: 'σ', varsigma: 'ς', tau: 'τ', upsilon: 'υ', phi: 'φ',
+  varphi: 'ϕ', chi: 'χ', psi: 'ψ', omega: 'ω',
+  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π',
+  Sigma: 'Σ', Upsilon: 'Υ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
+  times: '×', cdot: '·', div: '÷', pm: '±', mp: '∓', ast: '∗', star: '⋆',
+  circ: '°', degree: '°', bullet: '•', otimes: '⊗', oplus: '⊕',
+  leq: '≤', le: '≤', geq: '≥', ge: '≥', neq: '≠', ne: '≠', approx: '≈',
+  equiv: '≡', propto: '∝', sim: '∼', simeq: '≃', cong: '≅', ll: '≪', gg: '≫',
+  infty: '∞', partial: '∂', nabla: '∇', hbar: 'ℏ', ell: 'ℓ', prime: '′',
+  forall: '∀', exists: '∃', nexists: '∄', therefore: '∴', because: '∵',
+  in: '∈', notin: '∉', ni: '∋', subset: '⊂', subseteq: '⊆', supset: '⊃',
+  supseteq: '⊇', cup: '∪', cap: '∩', setminus: '∖', emptyset: '∅', varnothing: '∅',
+  int: '∫', iint: '∬', iiint: '∭', oint: '∮', sum: '∑', prod: '∏',
+  angle: '∠', measuredangle: '∡', perp: '⊥', parallel: '∥', triangle: '△',
+  to: '→', rightarrow: '→', longrightarrow: '→', leftarrow: '←', longleftarrow: '←',
+  leftrightarrow: '↔', Rightarrow: '⇒', Longrightarrow: '⇒', implies: '⇒',
+  Leftarrow: '⇐', Leftrightarrow: '⇔', iff: '⇔', mapsto: '↦',
+  rightleftharpoons: '⇌', uparrow: '↑', downarrow: '↓',
+  ldots: '…', cdots: '⋯', dots: '…', vdots: '⋮',
+  hbar: 'ℏ', angstrom: 'Å', micro: 'μ', ohm: 'Ω',
+  Re: 'Re', Im: 'Im', land: '∧', lor: '∨', lnot: '¬', neg: '¬'
+};
+
+const LATEX_FUNCS = new Set([
+  'sin', 'cos', 'tan', 'cot', 'sec', 'csc',
+  'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh',
+  'log', 'ln', 'exp', 'lim', 'max', 'min', 'det', 'deg',
+  'mod', 'gcd', 'lcm', 'arg', 'sup', 'inf', 'tr'
+]);
+
+const LATEX_DROP = new Set([
+  'left', 'right', 'displaystyle', 'textstyle', 'scriptstyle',
+  'limits', 'nolimits', 'phantom', 'big', 'Big', 'bigg', 'Bigg',
+  'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr'
+]);
+
+const FORMAT_RULE_PROMPT = `FORMATTING RULE: Do NOT use LaTeX delimiters ($, $$, \\(, \\), \\[, \\]) or backslash commands (\\frac, \\sqrt, \\text, \\vec, \\theta). Write clean plain Unicode math instead (e.g., x², v₀, √(2gH), θ, ω, α, π, Δ, ·, ×, ≤, ≥, ≠, →, ⇌, ±, °) and normal parentheses for fractions like (a)/(b).`;
 
 let activeFinderCtx = null;
 let activeFinderAbort = null;
 let activeFinderRunId = 0;
+let activeFinderFilter = 'all';
+let activeFinderNewIds = new Set();
 let activeHintAbort = null;
 let activeHintRunId = 0;
 
@@ -85,6 +130,415 @@ function esc(str = '') {
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 }
+
+function flashToast(msg) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(window.__masteryAiToastTimer);
+  window.__masteryAiToastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+// ---------- MATH & MARKDOWN FORMATTER (ZERO-DEPENDENCY, OFFLINE) ----------
+
+function readBraceGroup(str, startIdx) {
+  let i = startIdx;
+  while (i < str.length && str[i] === ' ') i++;
+  if (str[i] !== '{') return null;
+  let depth = 0;
+  for (let j = i; j < str.length; j++) {
+    if (str[j] === '{') depth++;
+    else if (str[j] === '}') {
+      depth--;
+      if (depth === 0) return { content: str.slice(i + 1, j), end: j + 1 };
+    }
+  }
+  return null;
+}
+
+function readBracketGroup(str, startIdx) {
+  let i = startIdx;
+  while (i < str.length && str[i] === ' ') i++;
+  if (str[i] !== '[') return null;
+  let depth = 0;
+  for (let j = i; j < str.length; j++) {
+    if (str[j] === '[') depth++;
+    else if (str[j] === ']') {
+      depth--;
+      if (depth === 0) return { content: str.slice(i + 1, j), end: j + 1 };
+    }
+  }
+  return null;
+}
+
+function readSingleToken(str, startIdx) {
+  let i = startIdx;
+  while (i < str.length && str[i] === ' ') i++;
+  if (i >= str.length) return null;
+  if (str[i] === '{') return readBraceGroup(str, i);
+  if (str[i] === '\\') {
+    const m = str.slice(i).match(/^\\([a-zA-Z]+|.)/);
+    if (m) return { content: m[0], end: i + m[0].length };
+  }
+  return { content: str[i], end: i + 1 };
+}
+
+function parseLatexNode(str, inMath = false, depth = 0) {
+  if (!str) return '';
+  if (depth > 12) return str;
+
+  let out = '';
+  let i = 0;
+
+  while (i < str.length) {
+    const ch = str[i];
+
+    if (ch === '\\') {
+      if (str[i + 1] === '\\') {
+        out += '<br>';
+        i += 2;
+        continue;
+      }
+      if (str.startsWith('\\&amp;', i)) {
+        out += '&amp;';
+        i += 6;
+        continue;
+      }
+
+      const cm = str.slice(i).match(/^\\([a-zA-Z]+)/);
+      if (cm) {
+        const cmd = cm[1];
+        const after = i + cm[0].length;
+
+        if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac') {
+          const a = readSingleToken(str, after);
+          const b = a ? readSingleToken(str, a.end) : null;
+          if (a && b) {
+            const num = parseLatexNode(a.content, true, depth + 1);
+            const den = parseLatexNode(b.content, true, depth + 1);
+            out += `<span class="ai-frac"><span class="ai-num">${num}</span><span class="ai-den">${den}</span></span>`;
+            i = b.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'sqrt') {
+          const root = readBracketGroup(str, after);
+          const rad = readSingleToken(str, root ? root.end : after);
+          if (rad) {
+            const inner = parseLatexNode(rad.content, true, depth + 1);
+            const n = root ? `<sup>${parseLatexNode(root.content, true, depth + 1)}</sup>` : '';
+            out += `${n}√(${inner})`;
+            i = rad.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'binom' || cmd === 'dbinom') {
+          const a = readSingleToken(str, after);
+          const b = a ? readSingleToken(str, a.end) : null;
+          if (a && b) {
+            out += `C(${parseLatexNode(a.content, true, depth + 1)}, ${parseLatexNode(b.content, true, depth + 1)})`;
+            i = b.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'text' || cmd === 'mathrm' || cmd === 'textrm' || cmd === 'textsf' || cmd === 'operatorname' || cmd === 'mbox' || cmd === 'unit') {
+          const g = readBraceGroup(str, after);
+          if (g) {
+            out += parseLatexNode(g.content, false, depth + 1);
+            i = g.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'mathbf' || cmd === 'textbf' || cmd === 'boldsymbol') {
+          const g = readBraceGroup(str, after);
+          if (g) {
+            out += `<strong>${parseLatexNode(g.content, inMath, depth + 1)}</strong>`;
+            i = g.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'textit' || cmd === 'emph') {
+          const g = readBraceGroup(str, after);
+          if (g) {
+            out += `<em>${parseLatexNode(g.content, false, depth + 1)}</em>`;
+            i = g.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'boxed') {
+          const g = readBraceGroup(str, after);
+          if (g) {
+            out += `<span class="ai-boxed">${parseLatexNode(g.content, true, depth + 1)}</span>`;
+            i = g.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'vec' || cmd === 'overrightarrow') {
+          const tok = readSingleToken(str, after);
+          if (tok) {
+            const inner = parseLatexNode(tok.content, true, depth + 1);
+            const plainLen = inner.replace(/<[^>]+>/g, '').length;
+            out += plainLen === 1 ? `${inner}\u20D7` : `<span class="ai-vec">${inner}</span>`;
+            i = tok.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'hat' || cmd === 'widehat') {
+          const tok = readSingleToken(str, after);
+          if (tok) {
+            out += `${parseLatexNode(tok.content, true, depth + 1)}\u0302`;
+            i = tok.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'bar' || cmd === 'overline') {
+          const tok = readSingleToken(str, after);
+          if (tok) {
+            out += `<span class="ai-bar">${parseLatexNode(tok.content, true, depth + 1)}</span>`;
+            i = tok.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'dot' || cmd === 'ddot') {
+          const tok = readSingleToken(str, after);
+          if (tok) {
+            const comb = cmd === 'ddot' ? '\u0308' : '\u0307';
+            out += `${parseLatexNode(tok.content, true, depth + 1)}${comb}`;
+            i = tok.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'xrightarrow' || cmd === 'xleftarrow') {
+          const below = readBracketGroup(str, after);
+          const above = readBraceGroup(str, below ? below.end : after);
+          const arrow = cmd === 'xleftarrow' ? '←' : '→';
+          if (above) {
+            const lbl = parseLatexNode(above.content, true, depth + 1);
+            const bLbl = below ? `, ${parseLatexNode(below.content, true, depth + 1)}` : '';
+            out += ` ${arrow}(${lbl}${bLbl}) `;
+            i = above.end;
+            continue;
+          }
+        }
+
+        if (cmd === 'begin' || cmd === 'end') {
+          const g = readBraceGroup(str, after);
+          i = g ? g.end : after;
+          continue;
+        }
+
+        if (cmd === 'quad') {
+          out += '&nbsp;&nbsp;';
+          i = after;
+          continue;
+        }
+        if (cmd === 'qquad') {
+          out += '&nbsp;&nbsp;&nbsp;&nbsp;';
+          i = after;
+          continue;
+        }
+        if (LATEX_DROP.has(cmd)) {
+          i = after;
+          if ((cmd === 'left' || cmd === 'right') && str[i] === '.') i++;
+          continue;
+        }
+        if (LATEX_SYMBOLS[cmd]) {
+          out += LATEX_SYMBOLS[cmd];
+          i = after;
+          continue;
+        }
+        if (LATEX_FUNCS.has(cmd)) {
+          out += cmd;
+          i = after;
+          continue;
+        }
+
+        out += cmd;
+        i = after;
+        continue;
+      }
+
+      // Single-char escapes like \,, \;, \!, \{, \}, \%, \$, \_, \(, \), \[, \]
+      const next = str[i + 1];
+      if (!next) {
+        i++;
+        continue;
+      }
+      if (next === ',' || next === ';' || next === ':' || next === ' ') {
+        out += next === ' ' ? ' ' : '&thinsp;';
+      } else if (next === '!' || next === '(' || next === ')' || next === '[' || next === ']') {
+        // Strip spacing/delimiter noise
+      } else if (next === '|') {
+        out += '‖';
+      } else {
+        out += next;
+      }
+      i += 2;
+      continue;
+    }
+
+    if (ch === '^') {
+      if (str.startsWith('^{\\circ}', i)) {
+        out += '°';
+        i += 8;
+        continue;
+      }
+      if (str.startsWith('^\\circ', i)) {
+        out += '°';
+        i += 6;
+        continue;
+      }
+      if (str[i + 1] === '{') {
+        const g = readBraceGroup(str, i + 1);
+        if (g) {
+          out += `<sup>${parseLatexNode(g.content, true, depth + 1)}</sup>`;
+          i = g.end;
+          continue;
+        }
+      }
+      const m = inMath
+        ? str.slice(i).match(/^\^((?:\d+[+\-](?![a-zA-Z0-9(\\])|[+\-]\d+|[+\-](?![a-zA-Z0-9(\\])|\d+|[a-zA-Z]))/)
+        : str.slice(i).match(/^\^(-?\d+(?![a-zA-Z])|\d+[+\-](?![a-zA-Z0-9(\\])|[+\-](?![a-zA-Z0-9(\\ ]))/);
+      if (m) {
+        out += `<sup>${m[1]}</sup>`;
+        i += m[0].length;
+        continue;
+      }
+      out += ch;
+      i++;
+      continue;
+    }
+
+    if (ch === '_') {
+      if (str[i + 1] === '{') {
+        const g = readBraceGroup(str, i + 1);
+        if (g) {
+          out += `<sub>${parseLatexNode(g.content, true, depth + 1)}</sub>`;
+          i = g.end;
+          continue;
+        }
+      }
+      if (inMath) {
+        const m = str.slice(i).match(/^_(\d+|[a-zA-Z])/);
+        if (m) {
+          out += `<sub>${m[1]}</sub>`;
+          i += m[0].length;
+          continue;
+        }
+      }
+      out += ch;
+      i++;
+      continue;
+    }
+
+    if (inMath && (ch === '{' || ch === '}')) {
+      i++;
+      continue;
+    }
+
+    if (inMath && str.startsWith(' &amp; ', i)) {
+      out += '&nbsp;&nbsp;';
+      i += 7;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+export function formatMathText(raw = '') {
+  let s = String(raw || '').replace(/\r\n/g, '\n');
+
+  // 1. Stash fenced code blocks and inline code so Python/CS syntax is untouched
+  const codeSlots = [];
+  const stashCode = (html) => {
+    const token = `\uE000CODE${codeSlots.length}\uE001`;
+    codeSlots.push(html);
+    return token;
+  };
+  s = s.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) =>
+    stashCode(`<pre class="ai-code-block">${esc(code.replace(/\n$/, ''))}</pre>`)
+  );
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => stashCode(`<code class="ai-inline-code">${esc(code)}</code>`));
+
+  // 2. Escape HTML safely
+  s = esc(s);
+
+  // 3. Stash display and inline math expressions
+  const mathSlots = [];
+  const stashMath = (html, isDisplay = false) => {
+    const token = `\uE000${isDisplay ? 'DMATH' : 'IMATH'}${mathSlots.length}\uE001`;
+    mathSlots.push(html);
+    return token;
+  };
+
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) =>
+    stashMath(`<div class="ai-math-block">${parseLatexNode(expr.trim(), true, 0)}</div>`, true)
+  );
+  s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) =>
+    stashMath(`<div class="ai-math-block">${parseLatexNode(expr.trim(), true, 0)}</div>`, true)
+  );
+  s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, expr) =>
+    stashMath(`<span class="ai-math">${parseLatexNode(expr.trim(), true, 0)}</span>`, false)
+  );
+  s = s.replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (match, expr) => {
+    // Keep normal currency spans like "$5 and $10" untouched
+    if (/^\d+(?:[.,]\d+)?\s+[a-z]{2,}/i.test(expr) && !/[\\^_=+×÷·]|&lt;|&gt;/.test(expr)) {
+      return match;
+    }
+    return stashMath(`<span class="ai-math">${parseLatexNode(expr.trim(), true, 0)}</span>`, false);
+  });
+
+  // 4. Clean any stray LaTeX commands in prose without breaking snake_case/sets
+  s = parseLatexNode(s, false, 0);
+
+  // 5. Lightweight Markdown formatting
+  s = s.replace(/^#{1,4}\s+(.+)$/gm, '<strong>$1</strong>');
+  s = s.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[\s(])\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?=[\s.,;:!?)']|$)/g, '$1<em>$2</em>');
+
+  // 6. Collapse newlines directly bordering display blocks and convert remaining \n to <br>
+  s = s.replace(/\n*(\uE000DMATH\d+\uE001)\n*/g, '$1');
+  s = s.replace(/\n/g, '<br>');
+
+  // 7. Restore stashed math and code slots
+  s = s.replace(/\uE000[DI]MATH(\d+)\uE001/g, (_, idx) => mathSlots[Number(idx)] || '');
+  s = s.replace(/\uE000CODE(\d+)\uE001/g, (_, idx) => codeSlots[Number(idx)] || '');
+
+  return s;
+}
+
+function cleanMathToPlain(raw = '') {
+  const html = formatMathText(raw)
+    .replace(/<span class="ai-frac"><span class="ai-num">([\s\S]*?)<\/span><span class="ai-den">([\s\S]*?)<\/span><\/span>/g, '($1)/($2)')
+    .replace(/<div class="ai-math-block">([\s\S]*?)<\/div>/g, '\n$1\n')
+    .replace(/<pre class="ai-code-block">([\s\S]*?)<\/pre>/g, '\n$1\n')
+    .replace(/<br\s*\/?>/g, '\n')
+    .replace(/<sup>([\s\S]*?)<\/sup>/g, '^$1')
+    .replace(/<sub>([\s\S]*?)<\/sub>/g, '_$1')
+    .replace(/<[^>]+>/g, '');
+
+  const ta = document.createElement('textarea');
+  ta.innerHTML = html;
+  return ta.value.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ---------- AI CONFIG ----------
 
 export function getAIConfig() {
   try {
@@ -115,11 +569,61 @@ export function hasAIKey() {
   return !!getAIConfig().apiKey;
 }
 
+// ---------- SAVED PROBLEM BANK (PERSISTENT LOCALSTORAGE) ----------
+
+function loadAllSavedProblems() {
+  try {
+    const raw = localStorage.getItem(AI_PROBLEMS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAllSavedProblems(bank) {
+  try {
+    localStorage.setItem(AI_PROBLEMS_KEY, JSON.stringify(bank));
+    return true;
+  } catch {
+    flashToast('Browser storage full — delete old generated problems to save new ones.');
+    return false;
+  }
+}
+
+export function exportAIProblemBank() {
+  return loadAllSavedProblems();
+}
+
+export function importAIProblemBank(bank) {
+  if (!bank || typeof bank !== 'object' || Array.isArray(bank)) return;
+  saveAllSavedProblems(bank);
+}
+
+function makeFinderKey(ctx) {
+  return `${ctx.scope || 'mastery'}:${ctx.topicId || ctx.topicName || 'general'}:${ctx.pillarKey || 'p2'}`;
+}
+
+function getSavedList(key) {
+  const bank = loadAllSavedProblems();
+  return Array.isArray(bank[key]) ? bank[key] : [];
+}
+
+function setSavedList(key, list) {
+  const bank = loadAllSavedProblems();
+  if (!list.length) delete bank[key];
+  else bank[key] = list;
+  return saveAllSavedProblems(bank);
+}
+
 function parseDataUrl(dataUrl) {
   const m = String(dataUrl || '').match(/^data:([^;]+);base64,(.+)$/);
   if (!m) return null;
   return { mime_type: m[1], data: m[2] };
 }
+
+// ---------- API CALLER WITH TIMEOUT & FALLBACK ----------
 
 async function singleModelRequest(model, apiKey, {
   prompt,
@@ -461,35 +965,42 @@ export async function extractTextFromImage(imageDataUrl, contextHint = 'study no
     timeoutMs: 35000,
     prompt: `Transcribe all legible handwritten and printed text, formulas, equations, and diagrams from this ${contextHint} image cleanly into plain text.
 Rules:
-- Keep math/chemistry readable in clean plain text (e.g., x^2, sqrt(2gH), ->, KMnO4, ΔH).
+- Keep math/chemistry readable in clean plain Unicode (e.g., x², √(2gH), →, KMnO₄, ΔH, θ). Do NOT use LaTeX $ signs or backslash commands.
 - Preserve bullet points, headings, or numbered steps.
 - Do not add commentary, greetings, or explanations — return ONLY the transcribed text.
 - If a word is unreadable, mark it as [unclear].`
   });
 }
 
-// ---------- PILLAR-AWARE PROBLEM FINDER ----------
+// ---------- PILLAR-AWARE PROBLEM FINDER (WITH PERSISTENCE) ----------
 
 function parseProblemItems(rawText) {
   const items = [];
-  const regex = /\[ITEM\]([\s\S]*?)\[\/ITEM\]/gi;
+  const clean = String(rawText || '').trim();
+  const blocks = [];
+
+  const regex = /\[ITEM\]([\s\S]*?)(?:\[\/ITEM\]|(?=\[ITEM\])|$)/gi;
   let m;
-  while ((m = regex.exec(rawText)) !== null) {
-    const block = m[1].trim();
+  while ((m = regex.exec(clean)) !== null) {
+    if (m[1]?.trim()) blocks.push(m[1].trim());
+  }
+
+  for (const block of blocks) {
     const getSec = (name, nextNames) => {
-      const pat = new RegExp(`${name}:\\s*([\\s\\S]*?)(?=\\n(?:${nextNames.join('|')}):|$)`, 'i');
+      const nextPat = nextNames.join('|');
+      const pat = new RegExp(`(?:^|\\n)\\s*(?:\\*\\*)?${name}(?:\\*\\*)?:\\s*([\\s\\S]*?)(?=\\n\\s*(?:\\*\\*)?(?:${nextPat})(?:\\*\\*)?:|$)`, 'i');
       const hit = block.match(pat);
       return hit ? hit[1].trim() : '';
     };
-    const title = getSec('TITLE', ['DIFFICULTY', 'PROMPT', 'HINT', 'SOLUTION']);
-    const difficulty = getSec('DIFFICULTY', ['PROMPT', 'HINT', 'SOLUTION']);
+    const title = getSec('TITLE', ['DIFFICULTY', 'PROMPT', 'HINT', 'SOLUTION']).replace(/^\*\*|\*\*$/g, '').trim();
+    const difficulty = getSec('DIFFICULTY', ['PROMPT', 'HINT', 'SOLUTION']).replace(/^\*\*|\*\*$/g, '').trim();
     const prompt = getSec('PROMPT', ['HINT', 'SOLUTION']);
     const hint = getSec('HINT', ['SOLUTION']);
     const solution = getSec('SOLUTION', ['___END___']);
     if (prompt || title) {
       items.push({
-        title: title || `Problem ${items.length + 1}`,
-        difficulty,
+        title: cleanMathToPlain(title || `Problem ${items.length + 1}`).slice(0, 110),
+        difficulty: cleanMathToPlain(difficulty).slice(0, 32),
         prompt: prompt || block,
         hint,
         solution
@@ -523,46 +1034,233 @@ function renderGroundingBlock(grounding) {
   return html;
 }
 
-function renderProblemResultsHtml(result, locked = false) {
-  const items = parseProblemItems(result.text);
-  let html = `<div class="card-meta" style="margin:0 0 10px;">Generated via <strong>${esc(result.model)}</strong>${result.usedFallback ? ' (auto-fallback)' : ''}${result.grounding?.sources?.length ? ' · Grounded with Google Search' : ''}</div>`;
+function buildSearchLinksHtml(links) {
+  return `
+    <div class="ai-citation-list">
+      ${links.map((l) => `<a class="btn-cal-pick" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)} &nearr;</a>`).join('')}
+    </div>
+  `;
+}
 
-  if (!items.length) {
-    html += `<div class="ai-text-block">${esc(result.text)}</div>`;
-  } else {
-    html += `<div class="card-list">`;
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      html += `
-        <div class="card ai-problem-card">
-          <div class="card-top" style="margin-bottom:6px;">
-            <h4 class="card-title" style="font-size:0.94rem;">${i + 1}. ${esc(it.title)}</h4>
-            ${it.difficulty ? `<span class="badge">${esc(it.difficulty)}</span>` : ''}
-          </div>
-          <div class="ai-text-block">${esc(it.prompt)}</div>
-          ${it.hint ? `
-            <details class="ai-spoiler">
-              <summary>Hint</summary>
-              <div class="ai-text-block" style="margin-top:6px;">${esc(it.hint)}</div>
-            </details>
-          ` : ''}
-          ${it.solution ? (locked
-            ? `<div class="lock-notice" style="margin-top:8px;">Solution hidden while Struggle Floor is active.</div>`
-            : `
-              <details class="ai-spoiler">
-                <summary>Reveal Full Solution</summary>
-                <div class="ai-text-block" style="margin-top:6px;">${esc(it.solution)}</div>
-              </details>
-            `
-          ) : ''}
+function buildFinderFormHtml(ctx, hasSaved) {
+  const cfg = getAIConfig();
+  const btnText = hasSaved ? '+ Generate More (Avoid Duplicates)' : 'Generate / Find Targeted Problems';
+  return `
+    <form id="form-ai-problem-finder" class="ai-gen-card">
+      <div class="err-label" style="margin-bottom:8px;">${hasSaved ? 'Generate More Problems' : 'Generate Targeted Problems'}</div>
+      <div class="ai-gen-row">
+        <div class="field" style="flex:1; margin-bottom:0;">
+          <label for="ai-finder-focus">Specific Focus (Optional)</label>
+          <input id="ai-finder-focus" class="input" type="text" placeholder="e.g., rolling without slipping, acidic KMnO4" />
         </div>
-      `;
-    }
-    html += `</div>`;
+        <div class="field ai-count-field" style="margin-bottom:0;">
+          <label for="ai-finder-count">Count</label>
+          <select id="ai-finder-count" class="select">
+            <option value="2">2 (Fastest)</option>
+            <option value="3" selected>3</option>
+            <option value="5">5</option>
+          </select>
+        </div>
+      </div>
+
+      ${cfg.apiKey ? `
+        <label class="ai-toggle-row" style="margin:10px 0;">
+          <input id="ai-finder-grounding" type="checkbox" ${cfg.useGrounding ? 'checked' : ''} />
+          <span class="card-meta" style="margin:0;">Use Live Google Search Grounding (Paid Tier key only · leave unchecked on Free Tier)</span>
+        </label>
+        <button id="btn-ai-finder-run" type="submit" class="btn btn-primary">${btnText}</button>
+      ` : `
+        <div class="lock-notice" style="margin-top:10px;">Add a free Gemini API key in <strong>Settings</strong> to generate tailored pillar problems, hints, and worked examples right inside this modal.</div>
+      `}
+    </form>
+    <div id="ai-finder-output" style="margin-top:12px;"></div>
+  `;
+}
+
+function buildSavedProblemsHtml(ctx, list) {
+  const solvedCount = list.filter((p) => p.solved).length;
+  const unsolvedCount = list.length - solvedCount;
+  const filtered = list
+    .map((item, idx) => ({ item, displayNum: idx + 1 }))
+    .filter(({ item }) => {
+      if (activeFinderFilter === 'solved') return !!item.solved;
+      if (activeFinderFilter === 'unsolved') return !item.solved;
+      return true;
+    });
+
+  let html = `
+    <div class="ai-saved-header">
+      <div>
+        <div class="err-label" style="margin:0;">Saved Problems (${list.length} · ${solvedCount} solved)</div>
+        <div class="card-meta" style="margin:2px 0 0;">Saved on this device — stays here when you close this tab.</div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-shrink:0;">
+        <button type="button" class="btn-ghost-sm" data-prob-jump-gen="1">+ More</button>
+        <button type="button" class="btn-ghost-sm danger" data-prob-clear-all="1">Clear</button>
+      </div>
+    </div>
+
+    <div class="pill-row" style="margin-bottom:10px;">
+      <button type="button" class="filter-pill ${activeFinderFilter === 'all' ? 'active' : ''}" data-prob-filter="all">All (${list.length})</button>
+      <button type="button" class="filter-pill ${activeFinderFilter === 'unsolved' ? 'active' : ''}" data-prob-filter="unsolved">Unsolved (${unsolvedCount})</button>
+      <button type="button" class="filter-pill ${activeFinderFilter === 'solved' ? 'active' : ''}" data-prob-filter="solved">Solved (${solvedCount})</button>
+    </div>
+  `;
+
+  if (!filtered.length) {
+    html += `<div class="picker-empty" style="margin-bottom:12px;">No ${esc(activeFinderFilter)} problems here. Switch filter or generate more below.</div>`;
+    return html;
   }
 
-  html += renderGroundingBlock(result.grounding);
+  html += `<div class="card-list" style="margin-bottom:14px;">`;
+  for (const { item, displayNum } of filtered) {
+    const isNew = activeFinderNewIds.has(item.id);
+    const dt = item.createdAt
+      ? new Date(item.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+      : '';
+    const meta = [item.model, dt].filter(Boolean).join(' · ');
+
+    html += `
+      <div class="card ai-problem-card ${item.solved ? 'ai-prob-solved' : ''}" data-prob-card="${esc(item.id)}">
+        <div class="ai-prob-head">
+          <label class="ai-prob-check-wrap">
+            <input type="checkbox" data-prob-solved="${esc(item.id)}" ${item.solved ? 'checked' : ''} />
+            <span class="ai-prob-title">${displayNum}. ${esc(item.title)}</span>
+          </label>
+          <div class="ai-prob-actions">
+            ${isNew ? '<span class="badge badge-success">NEW</span>' : ''}
+            ${item.difficulty ? `<span class="badge">${esc(item.difficulty)}</span>` : ''}
+            <button type="button" class="btn-ghost-sm" data-prob-copy="${esc(item.id)}" title="Copy question text">Copy</button>
+            <button type="button" class="btn-ghost-sm danger" data-prob-del="${esc(item.id)}" aria-label="Delete problem">&times;</button>
+          </div>
+        </div>
+        ${meta ? `<div class="card-meta" style="margin:2px 0 8px;">${esc(meta)}</div>` : ''}
+        <div class="ai-text-block">${formatMathText(item.prompt)}</div>
+        ${item.hint ? `
+          <details class="ai-spoiler">
+            <summary>Hint</summary>
+            <div class="ai-text-block" style="margin-top:6px;">${formatMathText(item.hint)}</div>
+          </details>
+        ` : ''}
+        ${item.solution ? (ctx.locked
+          ? `<div class="lock-notice" style="margin-top:8px;">Solution hidden while Struggle Floor is active.</div>`
+          : `
+            <details class="ai-spoiler">
+              <summary>Reveal Full Solution</summary>
+              <div class="ai-text-block" style="margin-top:6px;">${formatMathText(item.solution)}</div>
+            </details>
+          `
+        ) : ''}
+        ${renderGroundingBlock(item.grounding)}
+      </div>
+    `;
+  }
+  html += `</div>`;
   return html;
+}
+
+function renderFinderRoot() {
+  const root = document.getElementById('ai-finder-root');
+  if (!root || !activeFinderCtx) return;
+
+  const ctx = activeFinderCtx;
+  const list = getSavedList(ctx.storeKey);
+  const links = buildSmartSearchLinks(ctx);
+  const hasSaved = list.length > 0;
+
+  let html = `
+    <div class="session-topic-pill" style="margin-bottom:12px;">
+      ${esc(ctx.subjectName || 'Subject')} · ${esc(ctx.chapterName || 'Chapter')} · <strong>${esc(ctx.topicName || 'Topic')}</strong>
+    </div>
+  `;
+
+  if (hasSaved) {
+    html += buildSavedProblemsHtml(ctx, list);
+    html += buildFinderFormHtml(ctx, true);
+    html += `
+      <details class="ai-spoiler" style="margin-top:12px;">
+        <summary>Always-Free Smart Web Search Links</summary>
+        <div style="margin-top:8px;">${buildSearchLinksHtml(links)}</div>
+      </details>
+    `;
+  } else {
+    html += `
+      <div class="ai-search-bar" style="margin-bottom:12px;">
+        <div class="err-label" style="margin-bottom:6px;">Always-Free Smart Web Search</div>
+        ${buildSearchLinksHtml(links)}
+      </div>
+      ${buildFinderFormHtml(ctx, false)}
+    `;
+  }
+
+  root.innerHTML = html;
+}
+
+function bindFinderRootEvents(root) {
+  root.addEventListener('change', (e) => {
+    const chk = e.target.closest('[data-prob-solved]');
+    if (!chk || !activeFinderCtx) return;
+    const id = chk.dataset.probSolved;
+    const list = getSavedList(activeFinderCtx.storeKey);
+    const target = list.find((p) => p.id === id);
+    if (!target) return;
+    target.solved = chk.checked;
+    setSavedList(activeFinderCtx.storeKey, list);
+    renderFinderRoot();
+  });
+
+  root.addEventListener('click', async (e) => {
+    if (!activeFinderCtx) return;
+
+    const filterBtn = e.target.closest('[data-prob-filter]');
+    if (filterBtn) {
+      activeFinderFilter = filterBtn.dataset.probFilter;
+      renderFinderRoot();
+      return;
+    }
+
+    if (e.target.closest('[data-prob-jump-gen]')) {
+      const form = document.getElementById('form-ai-problem-finder');
+      form?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => document.getElementById('ai-finder-focus')?.focus(), 200);
+      return;
+    }
+
+    const delBtn = e.target.closest('[data-prob-del]');
+    if (delBtn) {
+      const id = delBtn.dataset.probDel;
+      const next = getSavedList(activeFinderCtx.storeKey).filter((p) => p.id !== id);
+      activeFinderNewIds.delete(id);
+      setSavedList(activeFinderCtx.storeKey, next);
+      renderFinderRoot();
+      return;
+    }
+
+    if (e.target.closest('[data-prob-clear-all]')) {
+      if (!confirm('Clear all saved generated problems for this pillar?')) return;
+      activeFinderNewIds.clear();
+      activeFinderFilter = 'all';
+      setSavedList(activeFinderCtx.storeKey, []);
+      renderFinderRoot();
+      return;
+    }
+
+    const copyBtn = e.target.closest('[data-prob-copy]');
+    if (copyBtn) {
+      const id = copyBtn.dataset.probCopy;
+      const item = getSavedList(activeFinderCtx.storeKey).find((p) => p.id === id);
+      if (!item) return;
+      const txt = `${item.title}\n\n${cleanMathToPlain(item.prompt)}`;
+      try {
+        await navigator.clipboard.writeText(txt);
+        const orig = copyBtn.textContent;
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = orig; }, 1400);
+      } catch {
+        flashToast('Could not copy automatically — select text manually.');
+      }
+    }
+  });
 }
 
 export async function openProblemFinderModal(opts, openModal) {
@@ -586,42 +1284,18 @@ export async function openProblemFinderModal(opts, openModal) {
     ctx.activeErrors = errs.filter((e) => !e.archived);
   }
 
+  ctx.storeKey = makeFinderKey(ctx);
   activeFinderCtx = ctx;
+  activeFinderFilter = 'all';
+  activeFinderNewIds = new Set();
+
   const pMeta = PILLAR_FINDER_META[ctx.pillarKey] || PILLAR_FINDER_META.p2;
-  const cfg = getAIConfig();
-  const links = buildSmartSearchLinks(ctx);
-
-  openModal(`${pMeta.label} · Practice Finder`, `
-    <div class="session-topic-pill" style="margin-bottom:12px;">
-      ${esc(ctx.subjectName || 'Subject')} · ${esc(ctx.chapterName || 'Chapter')} · <strong>${esc(ctx.topicName || 'Topic')}</strong>
-    </div>
-
-    <div class="ai-search-bar">
-      <div class="err-label" style="margin-bottom:6px;">Always-Free Smart Web Search</div>
-      <div class="ai-citation-list">
-        ${links.map((l) => `<a class="btn-cal-pick" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.label)} &nearr;</a>`).join('')}
-      </div>
-    </div>
-
-    <form id="form-ai-problem-finder" style="margin-top:12px;">
-      <div class="field">
-        <label for="ai-finder-focus">Specific Focus / Sub-concept (Optional)</label>
-        <input id="ai-finder-focus" class="input" type="text" placeholder="e.g., rolling without slipping, acidic KMnO4, or debate counter-arguments" />
-      </div>
-
-      ${cfg.apiKey ? `
-        <label class="ai-toggle-row" style="margin-bottom:10px;">
-          <input id="ai-finder-grounding" type="checkbox" ${cfg.useGrounding ? 'checked' : ''} />
-          <span class="card-meta" style="margin:0;">Use Live Google Search Grounding (Paid Tier key only · leave unchecked on Free Tier)</span>
-        </label>
-        <button id="btn-ai-finder-run" type="submit" class="btn btn-primary">Generate / Find Targeted Problems</button>
-      ` : `
-        <div class="lock-notice">Add a free Gemini API key in <strong>Settings</strong> to generate tailored pillar problems, hints, and worked examples right inside this modal.</div>
-      `}
-    </form>
-
-    <div id="ai-finder-output" style="margin-top:14px;"></div>
-  `);
+  openModal(`${pMeta.label} · Practice Finder`, '<div id="ai-finder-root"></div>');
+  const root = document.getElementById('ai-finder-root');
+  if (root) {
+    bindFinderRootEvents(root);
+    renderFinderRoot();
+  }
 }
 
 // ---------- IN-SESSION STRUGGLE HINT ----------
@@ -701,7 +1375,7 @@ Give a sharp, concise critique using these exact headings:
     if (body) {
       body.innerHTML = `
         <div class="card-meta" style="margin:0 0 10px;">Evaluated by <strong>${esc(res.model)}</strong>${res.usedFallback ? ' (auto-fallback)' : ''} · ${wc} words${sess.wordCap > 0 ? ` / ${sess.wordCap} cap` : ''}</div>
-        <div class="ai-text-block">${esc(res.text)}</div>
+        <div class="ai-text-block">${formatMathText(res.text)}</div>
       `;
     }
   } catch (err) {
@@ -821,14 +1495,17 @@ export async function handleAIModalSubmit(form, showToast) {
     activeFinderAbort = abortCtrl;
     const runId = ++activeFinderRunId;
 
+    const ctx = { ...activeFinderCtx };
+    const existingList = getSavedList(ctx.storeKey);
     const outEl = document.getElementById('ai-finder-output');
     const runBtn = document.getElementById('btn-ai-finder-run');
     const focus = form.querySelector('#ai-finder-focus')?.value.trim() || '';
+    const count = Math.max(1, Math.min(5, Number(form.querySelector('#ai-finder-count')?.value) || 3));
     const useGrounding = !!form.querySelector('#ai-finder-grounding')?.checked;
-    const ctx = activeFinderCtx;
     const pMeta = PILLAR_FINDER_META[ctx.pillarKey] || PILLAR_FINDER_META.p2;
 
     const errSummary = (ctx.activeErrors || []).slice(0, 4).map((e) => `- [${e.tag}] ${e.trap}`).join('\n');
+    const prevTitles = existingList.slice(-14).map((p, i) => `- ${i + 1}. ${p.title}`).join('\n');
 
     if (runBtn) {
       runBtn.disabled = true;
@@ -853,16 +1530,18 @@ Topic: ${ctx.topicName}
 Stage: ${pMeta.label} (${ctx.scope === 'exam' ? 'Exam Triage Mode' : 'Main Mastery Mode'})
 ${focus ? `Student focus request: ${focus}` : ''}
 ${errSummary ? `Student's active logged traps on this topic:\n${errSummary}` : ''}
+${prevTitles ? `ALREADY GENERATED (DO NOT repeat, reword, or trivially renumber these — create completely fresh scenarios/sub-cases):\n${prevTitles}` : ''}
 
-Task: ${pMeta.aiGoal}
+Task: Create ${count} ${pMeta.goalNoun}.
 ${useGrounding ? 'Search the web for real past-exam / textbook / JEE / NCERT-aligned problems and adapt or cite them accurately.' : ''}
+${FORMAT_RULE_PROMPT}
 
 Format EVERY item strictly using these exact delimiters so the app can hide hints and solutions behind spoiler toggles:
 [ITEM]
 TITLE: <short problem title>
 DIFFICULTY: <e.g., Standard / Tricky / PYQ / Worked Example>
 PROMPT:
-<full problem statement, clearly readable equations in plain text>
+<full problem statement>
 HINT:
 <1-2 sentence principle cue without giving away the answer>
 SOLUTION:
@@ -872,7 +1551,7 @@ SOLUTION:
       const result = await callGemini({
         prompt,
         useGrounding,
-        temperature: 0.45,
+        temperature: existingList.length ? 0.55 : 0.45,
         timeoutMs: 35000,
         signal: abortCtrl.signal,
         onStatus: (msg) => {
@@ -882,9 +1561,41 @@ SOLUTION:
         }
       });
 
-      if (runId !== activeFinderRunId) return true;
-      if (outEl) {
-        outEl.innerHTML = renderProblemResultsHtml(result, !!ctx.locked);
+      const parsed = parseProblemItems(result.text);
+      const now = Date.now();
+      const newRecords = (parsed.length ? parsed : [{
+        title: `${pMeta.label.split(' · ')[0]} Set (${new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
+        difficulty: '',
+        prompt: result.text,
+        hint: '',
+        solution: ''
+      }]).map((item, idx) => ({
+        id: `prob_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        title: item.title,
+        difficulty: item.difficulty,
+        prompt: item.prompt,
+        hint: item.hint,
+        solution: item.solution,
+        solved: false,
+        model: result.model + (result.usedFallback ? ' (fallback)' : ''),
+        createdAt: now,
+        grounding: idx === 0 ? result.grounding : null
+      }));
+
+      // Save even if modal was closed mid-generation
+      const updated = [...getSavedList(ctx.storeKey), ...newRecords];
+      setSavedList(ctx.storeKey, updated);
+
+      const isStillOpen = activeFinderCtx && activeFinderCtx.storeKey === ctx.storeKey && document.getElementById('ai-finder-root');
+      if (isStillOpen && runId === activeFinderRunId) {
+        newRecords.forEach((r) => activeFinderNewIds.add(r.id));
+        if (activeFinderFilter === 'solved') activeFinderFilter = 'all';
+        renderFinderRoot();
+        const firstNewCard = document.querySelector(`[data-prob-card="${newRecords[0].id}"]`);
+        firstNewCard?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (showToast) showToast(`Saved ${newRecords.length} new problem${newRecords.length === 1 ? '' : 's'}.`);
+      } else if (showToast) {
+        showToast(`Saved ${newRecords.length} new problem${newRecords.length === 1 ? '' : 's'} to ${ctx.topicName}.`);
       }
     } catch (err) {
       if (runId !== activeFinderRunId) return true;
@@ -897,9 +1608,11 @@ SOLUTION:
     } finally {
       if (runId === activeFinderRunId) {
         activeFinderAbort = null;
-        if (runBtn) {
-          runBtn.disabled = false;
-          runBtn.textContent = 'Generate / Find Targeted Problems';
+        const btnNow = document.getElementById('btn-ai-finder-run');
+        if (btnNow) {
+          btnNow.disabled = false;
+          const hasAny = getSavedList(ctx.storeKey).length > 0;
+          btnNow.textContent = hasAny ? '+ Generate More (Avoid Duplicates)' : 'Generate / Find Targeted Problems';
         }
       }
     }
@@ -951,6 +1664,7 @@ Topic: ${form.dataset.topic}
 Session Target: ${form.dataset.goal || 'Problem solving'}
 Where they are stuck: ${stuck}
 
+${FORMAT_RULE_PROMPT}
 Do NOT give the full solution or final numerical answer. Return exactly 3 progressive nudges:
 1. PRINCIPLE CUE: Which invariant, law, or mental check applies here?
 2. NEXT MICRO-STEP: The very next line/setup to write down.
@@ -959,7 +1673,7 @@ Do NOT give the full solution or final numerical answer. Return exactly 3 progre
 
       if (runId !== activeHintRunId) return true;
       if (outEl) {
-        outEl.innerHTML = `<div class="ai-text-block">${esc(res.text)}</div>`;
+        outEl.innerHTML = `<div class="ai-text-block">${formatMathText(res.text)}</div>`;
       }
     } catch (err) {
       if (runId !== activeHintRunId) return true;
