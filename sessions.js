@@ -515,6 +515,7 @@ export function updateSessionClockUI(state) {
   const barEl = document.getElementById('sess-progress');
   const completeBtn = document.getElementById('btn-sess-complete');
   const notesToolBtn = document.getElementById('btn-sess-notes');
+  const hintToolBtn = document.getElementById('btn-sess-hint');
 
   let displayClock = formatClock(elapsed);
   let displayStatus = sess.paused ? 'PAUSED' : 'ACTIVE';
@@ -532,6 +533,7 @@ export function updateSessionClockUI(state) {
         badgeEl.className = 'badge badge-warn';
       }
       if (notesToolBtn) notesToolBtn.textContent = 'Notes (Locked)';
+      if (hintToolBtn) hintToolBtn.textContent = 'AI Hint (Locked)';
     } else {
       if (!sess.endFired && !sess.paused) {
         sess.endFired = true;
@@ -546,6 +548,7 @@ export function updateSessionClockUI(state) {
         badgeEl.className = 'badge badge-success';
       }
       if (notesToolBtn) notesToolBtn.textContent = 'Note Vault';
+      if (hintToolBtn) hintToolBtn.textContent = 'AI Struggle Hint';
       const unlockBtn = document.getElementById('btn-notes-unlock-now');
       if (unlockBtn) unlockBtn.classList.remove('hidden');
       document.querySelectorAll('[data-reveal-fix][data-fix-locked="1"]').forEach((btn) => {
@@ -846,6 +849,10 @@ export async function renderSessionRunner(state, dom) {
         <button type="button" id="btn-sess-notes" class="btn" data-sess-open-notes="1">${notesLocked ? 'Notes (Locked)' : 'Note Vault'}</button>
         <button type="button" id="btn-sess-errors" class="btn" data-sess-open-errors="1">Topic Errors (${activeErrCount})</button>
       </div>
+
+      <div style="margin-top:8px;">
+        <button type="button" id="btn-sess-hint" class="btn" data-sess-ai-hint="1" style="width:100%;">${notesLocked ? 'AI Hint (Locked)' : 'AI Struggle Hint'}</button>
+      </div>
     </div>
 
     ${checklistHtml}
@@ -859,6 +866,9 @@ export async function renderSessionRunner(state, dom) {
           <span id="sess-wc-badge" class="badge">0 words</span>
         </div>
         <textarea id="sess-draft" class="textarea" rows="7" placeholder="Write or paste your timed draft here. Word count updates live.">${esc(sess.draft)}</textarea>
+        <div class="ai-pillar-row" style="border-top:none; padding-top:8px;">
+          <button type="button" class="btn-ai-chip" data-sess-ai-critique="1">AI Rubric Critique</button>
+        </div>
       </div>
     `;
   }
