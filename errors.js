@@ -440,6 +440,7 @@ export async function showAddErrorModal(openModal, showToast, preset = {}) {
 
   openModal('Log Diagnostic Error', `
     <form id="form-add-error">
+      ${preset.question ? '<div class="lock-notice" style="margin-bottom:10px;">Question pre-filled from saved AI problem — describe what fooled you in <strong>Trap</strong> below.</div>' : ''}
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
         <span class="err-label" style="margin:0;">Target Topic</span>
         <button type="button" class="btn-ghost-sm" data-toggle-err-search="1">Search Topic</button>
@@ -505,6 +506,13 @@ export async function showAddErrorModal(openModal, showToast, preset = {}) {
   `);
 
   populateChapterAndTopicSelects(initSubId, initChId, initTopId);
+
+  if (preset.question) {
+    const qEl = document.getElementById('err-question');
+    if (qEl) qEl.value = String(preset.question).trim();
+    const trapEl = document.getElementById('err-trap');
+    if (trapEl) setTimeout(() => trapEl.focus(), 60);
+  }
 }
 
 export async function handleErrorModalChange(e, showToast) {
