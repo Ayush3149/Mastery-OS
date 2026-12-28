@@ -6,6 +6,7 @@ import { renderTopicNotesCard, renderChapterSheetCard } from './notes.js';
 import { renderReviewView } from './review.js';
 import { renderReportsView, renderTriageView } from './reports.js';
 import { renderExamPlannerView } from './exams.js';
+import { renderAISettingsCard } from './ai.js';
 import { isCardDue, getRetrievability } from './fsrs.js';
 
 export function esc(str = '') {
@@ -541,6 +542,7 @@ async function renderTopicView(state, dom) {
     const isLocked = stage.key === 'p5' && !ev.p5Unlocked;
     const isOpen = state.openPillars[topic.id] === stage.key;
     const cardCls = isLocked ? 'locked' : stage.complete ? 'done' : '';
+    const supportsAI = ['p2', 'p3', 'p5'].includes(stage.key);
 
     html += `
       <div class="pillar-card ${cardCls}">
@@ -614,6 +616,14 @@ async function renderTopicView(state, dom) {
             </div>
           `;
         }
+
+        if (supportsAI) {
+          html += `
+            <div class="ai-pillar-row">
+              <button type="button" class="btn-ai-chip" data-ai-finder="1" data-ai-top="${esc(topic.id)}" data-ai-pillar="${esc(stage.key)}" data-ai-scope="mastery">AI Problems / Search</button>
+            </div>
+          `;
+        }
       }
       html += `</div>`;
     }
@@ -628,10 +638,11 @@ async function renderSettingsView(dom) {
   dom.elBack.classList.add('hidden');
   dom.elAction.classList.add('hidden');
   dom.elTitle.textContent = 'System & Backup';
-  dom.elSub.textContent = 'Offline IndexedDB Storage';
+  dom.elSub.textContent = 'Offline Storage & Gemini BYOK AI';
 
   const info = await getStorageInfo();
   dom.elMain.innerHTML = `
+    ${renderAISettingsCard()}
     <div class="card" style="margin-bottom:14px;">
       <h3 class="card-title">Local Storage Status</h3>
       <p class="card-meta" style="margin-top:6px;">
@@ -642,7 +653,7 @@ async function renderSettingsView(dom) {
     </div>
     <div class="card" style="margin-bottom:14px;">
       <h3 class="card-title">JSON Backup & Restore</h3>
-      <p class="card-meta" style="margin:6px 0 14px;">Export your entire syllabus, pillar checks, FSRS data, error logs, notes, and exam profiles anytime as a single JSON file.</p>
+      <p class="card-meta" style="margin:6px 0 14px;">Export your entire syllabus, pillar checks, FSRS data, error logs, notes, and exam profiles anytime as a single JSON file. Your Gemini API key is never included in exports.</p>
       <div class="stack-btns">
         <button class="btn btn-primary" data-click="export-json">Export JSON Backup</button>
         <button class="btn" data-click="trigger-import-json">Import JSON Backup</button>
@@ -662,7 +673,7 @@ async function renderSettingsView(dom) {
         [DONE] Pass 3: Offline FSRS-5 & Blind Interleaved Review (Scoped & Full)<br/>
         [DONE] Custom Upgrades: Error Split, Session Calendar/Reports & Readiness Audit<br/>
         [DONE] Exam Mode: Plans Hub, E1–E4 Pillars & Cepeda Datesheet Scheduler<br/>
-        [NEXT] Pass 5: Gemini BYOK AI (Pillar Override, OCR, Problem Finder & Critic)<br/>
+        [DONE] Pass 5: Gemini BYOK AI (Pillar Override, OCR, Problem Finder & Critic)<br/>
         [NEXT] Pass 4: Standalone Offline PWA Install
       </p>
     </div>
