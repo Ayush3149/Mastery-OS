@@ -62,7 +62,10 @@ import {
   openProblemFinderModal,
   openStruggleHintModal,
   openDraftCritiqueModal,
-  handleAIModalSubmit
+  handleAIModalSubmit,
+  getSavedProblemErrorPayload,
+  exportAIProblemBank,
+  importAIProblemBank
 } from './ai.js';
 
 const nowInit = new Date();
@@ -327,6 +330,19 @@ elModalBody.addEventListener('click', async (e) => {
   if (await handleSessionModalClick(e, state, openModal, showToast)) return;
   if (await handleExamsModalClick(e, state, openModal, closeModal, render)) return;
   if (await handleErrorModalClick(e, showToast)) return;
+
+  const probToErr = e.target.closest('[data-prob-to-error]');
+  if (probToErr) {
+    const payload = getSavedProblemErrorPayload(probToErr.dataset.probToError);
+    if (!payload) {
+      showToast('Could not load saved problem.');
+      return;
+    }
+    return showAddErrorModal(openModal, showToast, {
+      topicId: payload.topicId || undefined,
+      question: payload.question
+    });
+  }
 
   const revealBtn = e.target.closest('[data-reveal-fix]');
   if (revealBtn) {
@@ -714,6 +730,7 @@ dom.elMain.addEventListener('click', async (e) => {
     if (cmd === 'export-json') {
       const payload = await exportDatabase();
       payload.examProfiles = exportExamProfiles();
+      payload.aiProblemBank = exportAIProblemBank();
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -815,10 +832,13 @@ dom.elMain.addEventListener('change', async (e) => {
     }
     try {
       const parsed = JSON.parse(await file.text());
-      const { examProfiles, ...dbOnly } = parsed;
+      const { examProfiles, aiProblemBank, ...dbOnly } = parsed;
       await importDatabase(dbOnly);
       if (Array.isArray(examProfiles)) {
         importExamProfiles(examProfiles);
+      }
+      if (aiProblemBank && typeof aiProblemBank === 'object' && !Array.isArray(aiProblemBank)) {
+        importAIProblemBank(aiProblemBank);
       }
       state.syllabusSubView = null;
       state.returnContext = null;
