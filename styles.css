@@ -2318,3 +2318,86 @@ html, body {
   background: rgba(139, 92, 246, 0.08);
   border: 1px solid rgba(167, 139, 250, 0.35);
 }
+
+/* AI Syllabus Importer (PDF Dropzone & Review Editor) */
+.ai-import-cta {
+  width: 100%;
+  border-color: rgba(167, 139, 250, 0.45);
+  background: rgba(139, 92, 246, 0.12);
+  color: #DDD6FE;
+}
+
+.ai-import-cta:hover {
+  background: rgba(139, 92, 246, 0.22);
+}
+
+.sylai-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 18px 12px;
+  border-radius: 10px;
+  border: 1.5px dashed rgba(167, 139, 250, 0.55);
+  background: rgba(139, 92, 246, 0.08);
+  text-align: center;
+  cursor: pointer;
+}
+
+.sylai-dropzone strong {
+  font-size: 0.88rem;
+  color: #EDE9FE;
+  word-break: break-word;
+}
+
+.sylai-dropzone span {
+  font-size: 0.76rem;
+  color: var(--muted, #9CA3AF);
+}
+
+.sylai-dropzone.has-file {
+  border-style: solid;
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.sylai-ch-card {
+  background: var(--bg);
+}
+
+.sylai-ch-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sylai-inline-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 9px;
+  font-size: 0.85rem;
+}
+
+.sylai-ch-input {
+  font-weight: 700;
+}
+
+.sylai-topic-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border);
+}
+
+.sylai-topic-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sylai-dimmed {
+  opacity: 0.48;
+}
