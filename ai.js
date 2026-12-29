@@ -2,26 +2,27 @@ import { getOne, getByIndex } from './db.js';
 
 const AI_CONFIG_KEY = 'mastery_os_ai_v1';
 const AI_PROBLEMS_KEY = 'mastery_os_ai_problems_v1';
+const AI_STATS_KEY = 'mastery_os_ai_stats_v1';
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export const AI_MODELS = [
-  { id: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B MoE (Free · Fast & High Quota)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Fast · Recommended)' },
+  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (Backup Lite)' },
+  { id: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B MoE (Free · High Quota)' },
   { id: 'gemma-4-31b-it', label: 'Gemma 4 31B (Free · Stronger, Can Be Busy)' },
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Free · Balanced)' },
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Free · Gemini 4)' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Fast)' },
-  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite (Backup Lite)' },
   { id: 'gemini-helium', label: 'Gemini Helium (General Purpose)' },
   { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Paid Tier · Deepest)' }
 ];
 
 const FREE_FALLBACK_CHAIN = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemma-4-26b-a4b-it',
   'gemma-4-31b-it',
   'gemini-3.8-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite'
+  'gemini-4-hydrogen'
 ];
 
 const DIFFICULTY_OPTS = [
@@ -130,11 +131,11 @@ let activeHintAbort = null;
 let activeHintRunId = 0;
 
 // Persistent background job & solution-attempt trackers
-const activeFinderJobs = new Map(); // storeKey -> { runId, abortCtrl, statusText, useGrounding, scope, topicId, pillarKey }
-const activeCritiqueJobs = new Map(); // probId -> { abortCtrl, statusText }
-const attemptPhotos = new Map(); // probId -> compressed dataUrl (session memory)
-const draftAttempts = new Map(); // probId -> unsaved/typed text
-const openAttemptIds = new Set(); // probIds whose "Check My Solution" drawer is open
+const activeFinderJobs = new Map();
+const activeCritiqueJobs = new Map();
+const attemptPhotos = new Map();
+const draftAttempts = new Map();
+const openAttemptIds = new Set();
 let attemptSaveTimer = null;
 let finderRunCounter = 0;
 
@@ -154,6 +155,107 @@ function flashToast(msg) {
   el.classList.remove('hidden');
   clearTimeout(window.__masteryAiToastTimer);
   window.__masteryAiToastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+// ---------- DYNAMIC MODEL RELIABILITY RANKING ----------
+
+function loadModelStats() {
+  try {
+    const raw = localStorage.getItem(AI_STATS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveModelStats(stats) {
+  try {
+    localStorage.setItem(AI_STATS_KEY, JSON.stringify(stats));
+  } catch {}
+}
+
+function resetModelStats() {
+  try {
+    localStorage.removeItem(AI_STATS_KEY);
+  } catch {}
+}
+
+function recordModelOutcome(model, succeeded, code = '') {
+  if (!model) return;
+  const stats = loadModelStats();
+  const prev = stats[model] || {
+    ok: 0,
+    fail: 0,
+    streakFail: 0,
+    lastOk: 0,
+    lastFail: 0,
+    lastCode: '',
+    cooldownUntil: 0
+  };
+  const now = Date.now();
+
+  if (succeeded) {
+    prev.ok = (prev.ok || 0) + 1;
+    prev.streakFail = 0;
+    prev.lastOk = now;
+    prev.lastCode = 'ok';
+    prev.cooldownUntil = 0;
+  } else {
+    prev.fail = (prev.fail || 0) + 1;
+    prev.streakFail = (prev.streakFail || 0) + 1;
+    prev.lastFail = now;
+    prev.lastCode = String(code || 'err');
+    const cooldownMs = prev.lastCode === '404'
+      ? 24 * 60 * 60 * 1000
+      : prev.lastCode === '429'
+        ? 10 * 60 * 1000
+        : 3 * 60 * 1000;
+    prev.cooldownUntil = now + cooldownMs;
+  }
+
+  stats[model] = prev;
+  saveModelStats(stats);
+}
+
+function scoreModelReliability(model, baseIdx, stats, now = Date.now()) {
+  const st = stats[model];
+  const baseTie = (FREE_FALLBACK_CHAIN.length + 2 - baseIdx) * 0.001;
+  if (!st || ((st.ok || 0) === 0 && (st.fail || 0) === 0)) {
+    return 0.5 + baseTie;
+  }
+  const ok = st.ok || 0;
+  const fail = st.fail || 0;
+  const total = ok + fail;
+
+  // Laplace-smoothed success rate + proven-working lift
+  let score = (ok + 1) / (total + 2);
+  if (ok > 0) score += 0.25;
+
+  // Penalize consecutive failures & active cooldown windows
+  score -= Math.min(0.35, (st.streakFail || 0) * 0.08);
+  if (st.cooldownUntil && now < st.cooldownUntil) {
+    score -= st.lastCode === '404' ? 0.9 : 0.45;
+  }
+  if (st.lastCode === '404' && ok === 0) {
+    score -= 0.5;
+  }
+
+  return score + baseTie;
+}
+
+function getRankedFreeModels(extraModel = '') {
+  const stats = loadModelStats();
+  const now = Date.now();
+  const pool = [...FREE_FALLBACK_CHAIN];
+  if (extraModel && extraModel !== 'gemini-4-neon' && !pool.includes(extraModel)) {
+    pool.push(extraModel);
+  }
+  return pool
+    .map((model, idx) => ({ model, score: scoreModelReliability(model, idx, stats, now) }))
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.model);
 }
 
 function getSubjectFocusPlaceholder(subjectName = '', mode = 'conceptual') {
@@ -629,22 +731,24 @@ function cleanMathToPlain(raw = '') {
 export function getAIConfig() {
   try {
     const raw = localStorage.getItem(AI_CONFIG_KEY);
-    if (!raw) return { apiKey: '', model: 'gemma-4-26b-a4b-it', useGrounding: false };
+    if (!raw) return { apiKey: '', model: 'gemini-3.5-flash-lite', useGrounding: false, autoOrder: true };
     const parsed = JSON.parse(raw);
-    const validModel = AI_MODELS.some((m) => m.id === parsed.model) ? parsed.model : 'gemma-4-26b-a4b-it';
+    const validModel = AI_MODELS.some((m) => m.id === parsed.model) ? parsed.model : 'gemini-3.5-flash-lite';
     return {
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
       model: validModel,
-      useGrounding: !!parsed.useGrounding
+      useGrounding: !!parsed.useGrounding,
+      autoOrder: parsed.autoOrder !== false
     };
   } catch {
-    return { apiKey: '', model: 'gemma-4-26b-a4b-it', useGrounding: false };
+    return { apiKey: '', model: 'gemini-3.5-flash-lite', useGrounding: false, autoOrder: true };
   }
 }
 
 export function saveAIConfig(partial) {
   const next = { ...getAIConfig(), ...partial };
   next.apiKey = (next.apiKey || '').trim();
+  next.autoOrder = next.autoOrder !== false;
   try {
     localStorage.setItem(AI_CONFIG_KEY, JSON.stringify(next));
   } catch {}
@@ -773,7 +877,7 @@ function parseDataUrl(dataUrl) {
   return { mime_type: m[1], data: m[2] };
 }
 
-// ---------- API CALLER WITH TIMEOUT & FALLBACK ----------
+// ---------- API CALLER WITH TIMEOUT, FALLBACK & RELIABILITY LEARNING ----------
 
 async function singleModelRequest(model, apiKey, {
   prompt,
@@ -876,7 +980,8 @@ async function singleModelRequest(model, apiKey, {
         { fatal: true, code: String(res.status) }
       );
     }
-    const retryable = res.status === 503 || res.status === 500 || res.status === 429 || res.status === 404;
+    const imageUnsupported = !!imageDataUrl && res.status === 400 && /image|vision|multimodal|inline_data|unsupported/i.test(msg);
+    const retryable = res.status === 503 || res.status === 500 || res.status === 429 || res.status === 404 || imageUnsupported;
     const err = new Error(`API error (${res.status} on ${model}): ${shortMsg}`);
     err.retryable = retryable;
     err.code = String(res.status);
@@ -927,10 +1032,13 @@ export async function callGemini(opts) {
     throw new Error('Add your Gemini API key in Settings first.');
   }
 
-  const primary = opts.modelOverride || cfg.model || 'gemma-4-26b-a4b-it';
+  const primary = opts.modelOverride || cfg.model || 'gemini-3.5-flash-lite';
+  const rankedFree = getRankedFreeModels(cfg.model);
   const candidates = opts.useGrounding
     ? [primary]
-    : [primary, ...FREE_FALLBACK_CHAIN.filter((m) => m !== primary)];
+    : (opts.modelOverride || !cfg.autoOrder)
+      ? [primary, ...rankedFree.filter((m) => m !== primary)]
+      : rankedFree;
 
   let lastErr = null;
   const attempts = [];
@@ -945,11 +1053,15 @@ export async function callGemini(opts) {
     }
     try {
       const res = await singleModelRequest(model, cfg.apiKey, opts);
-      res.usedFallback = model !== primary;
+      recordModelOutcome(model, true, 'ok');
+      res.usedFallback = i > 0;
       return res;
     } catch (err) {
       lastErr = err;
       if (err.cancelled) throw err;
+      if (err.code !== 'network' && err.code !== 'bad_image' && err.code !== '401' && err.code !== '403') {
+        recordModelOutcome(model, false, err.code || 'err');
+      }
       attempts.push(`${model}: ${err.code || 'err'}`);
       if (err.fatal || !err.retryable) throw err;
     }
@@ -988,9 +1100,25 @@ export function buildSmartSearchLinks({ subjectName = '', chapterName = '', topi
 
 export function renderAISettingsCard() {
   const cfg = getAIConfig();
+  const stats = loadModelStats();
+  const ranked = getRankedFreeModels(cfg.model);
+  const now = Date.now();
+  const hasStats = Object.keys(stats).length > 0;
   const statusBadge = cfg.apiKey
     ? '<span class="badge badge-success">Key Saved (Local Only)</span>'
     : '<span class="badge">Not Configured</span>';
+
+  const orderLines = ranked.map((m, idx) => {
+    const st = stats[m];
+    let info = 'Untested';
+    if (st && (st.ok > 0 || st.fail > 0)) {
+      const total = st.ok + st.fail;
+      const pct = Math.round((st.ok / total) * 100);
+      const cooling = st.cooldownUntil && now < st.cooldownUntil ? ` · cooling (${st.lastCode})` : '';
+      info = `${st.ok}/${total} ok (${pct}%)${cooling}`;
+    }
+    return `<div class="card-meta" style="margin:3px 0; display:flex; justify-content:space-between; gap:8px;"><span>${idx + 1}. <code>${esc(m)}</code></span><span>${esc(info)}</span></div>`;
+  }).join('');
 
   return `
     <div class="card" style="margin-bottom:14px;">
@@ -999,7 +1127,7 @@ export function renderAISettingsCard() {
         ${statusBadge}
       </div>
       <p class="card-meta" style="margin:0 0 12px;">
-        Your key stays strictly in this browser's <code>localStorage</code> and is <strong>never</strong> included in exported JSON backups. If your chosen model hits high demand (503), rate limits (429), or times out, Mastery-OS automatically falls back to the next free-tier model.
+        Your key stays strictly in this browser's <code>localStorage</code> and is <strong>never</strong> included in exported JSON backups. Mastery-OS learns which models succeed most on your key and tries them in descending order of reliability.
       </p>
 
       <form id="form-ai-settings">
@@ -1011,8 +1139,16 @@ export function renderAISettingsCard() {
           </div>
         </div>
 
+        <label class="ai-toggle-row" style="margin-bottom:10px;">
+          <input id="ai-auto-order-chk" type="checkbox" ${cfg.autoOrder ? 'checked' : ''} />
+          <div>
+            <div class="task-text" style="font-weight:600;">Auto-order models by reliability (Recommended)</div>
+            <div class="card-meta" style="margin:2px 0 0;">Starts with the model that delivers results most often, then falls back in descending order.</div>
+          </div>
+        </label>
+
         <div class="field">
-          <label for="ai-model-sel">Primary Model (Auto-Fallback Enabled)</label>
+          <label for="ai-model-sel">${cfg.autoOrder ? 'Preferred Model (Used when Auto-order is off or Grounding is on)' : 'Primary Model (Fallback follows reliability order)'}</label>
           <select id="ai-model-sel" class="select">
             ${AI_MODELS.map((m) => `<option value="${esc(m.id)}" ${cfg.model === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
           </select>
@@ -1025,6 +1161,14 @@ export function renderAISettingsCard() {
             <div class="card-meta" style="margin:2px 0 0;">Pulls live web PYQs & citations (requires Paid Tier API key; leave unchecked on Free Tier).</div>
           </div>
         </label>
+
+        <div class="ai-search-bar" style="margin-top:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+            <span class="err-label" style="margin:0;">Live Reliability Order</span>
+            ${hasStats ? '<button type="button" class="btn-ghost-sm" data-ai-reset-stats="1">Reset Stats</button>' : ''}
+          </div>
+          ${orderLines}
+        </div>
 
         <div class="btn-row-2" style="margin-top:12px;">
           <button type="submit" class="btn btn-primary">Save AI Settings</button>
@@ -1043,9 +1187,12 @@ export function renderAISettingsCard() {
 export async function handleAISettingsSubmit(form, showToast, render) {
   if (form.id !== 'form-ai-settings') return false;
   const apiKey = form.querySelector('#ai-api-key')?.value.trim() || '';
-  const model = form.querySelector('#ai-model-sel')?.value || 'gemma-4-26b-a4b-it';
+  const model = form.querySelector('#ai-model-sel')?.value || 'gemini-3.5-flash-lite';
   const useGrounding = !!form.querySelector('#ai-grounding-chk')?.checked;
-  saveAIConfig({ apiKey, model, useGrounding });
+  const autoOrder = form.querySelector('#ai-auto-order-chk')
+    ? !!form.querySelector('#ai-auto-order-chk').checked
+    : true;
+  saveAIConfig({ apiKey, model, useGrounding, autoOrder });
   showToast(apiKey ? 'AI settings saved locally.' : 'AI settings saved (no key set).');
   render();
   return true;
@@ -1063,6 +1210,13 @@ export async function handleAISettingsClick(e, showToast, render) {
     return true;
   }
 
+  if (e.target.closest('[data-ai-reset-stats]')) {
+    resetModelStats();
+    showToast('Model reliability stats reset.');
+    render();
+    return true;
+  }
+
   if (e.target.closest('[data-ai-clear-key]')) {
     if (confirm('Remove your saved Gemini API key from this browser?')) {
       saveAIConfig({ apiKey: '', useGrounding: false });
@@ -1075,9 +1229,12 @@ export async function handleAISettingsClick(e, showToast, render) {
   const testBtn = e.target.closest('[data-ai-test-key]');
   if (testBtn) {
     const inpKey = document.getElementById('ai-api-key')?.value.trim() || '';
-    const selModel = document.getElementById('ai-model-sel')?.value || 'gemma-4-26b-a4b-it';
+    const selModel = document.getElementById('ai-model-sel')?.value || 'gemini-3.5-flash-lite';
     const chkGround = !!document.getElementById('ai-grounding-chk')?.checked;
-    if (inpKey) saveAIConfig({ apiKey: inpKey, model: selModel, useGrounding: chkGround });
+    const chkAuto = document.getElementById('ai-auto-order-chk')
+      ? !!document.getElementById('ai-auto-order-chk').checked
+      : true;
+    if (inpKey) saveAIConfig({ apiKey: inpKey, model: selModel, useGrounding: chkGround, autoOrder: chkAuto });
     if (!hasAIKey()) {
       showToast('Paste your Gemini API key first.');
       return true;
@@ -1091,10 +1248,12 @@ export async function handleAISettingsClick(e, showToast, render) {
         useGrounding: false,
         timeoutMs: 15000
       });
-      const fb = res.usedFallback ? ' (auto-fallback)' : '';
+      const fb = res.usedFallback ? ' (fallback)' : '';
       showToast(`Connected via ${res.model}${fb}: ${res.text.slice(0, 20)}`);
+      render();
     } catch (err) {
       showToast(err.message || 'Connection failed.');
+      render();
     } finally {
       testBtn.disabled = false;
       testBtn.textContent = 'Test Connection';
@@ -1500,7 +1659,6 @@ async function runProblemSolutionCritique(probId) {
     return;
   }
 
-  // Persist typed attempt immediately
   draftAttempts.set(probId, attemptText);
   updateSavedProblem(ctx.storeKey, probId, (p) => { p.userAttempt = attemptText; });
 
@@ -1913,7 +2071,7 @@ Give a sharp, concise critique using these exact headings:
     const body = document.getElementById('modal-body');
     if (body) {
       body.innerHTML = `
-        <div class="card-meta" style="margin:0 0 10px;">Evaluated by <strong>${esc(res.model)}</strong>${res.usedFallback ? ' (auto-fallback)' : ''} · ${wc} words${sess.wordCap > 0 ? ` / ${sess.wordCap} cap` : ''}</div>
+        <div class="card-meta" style="margin:0 0 10px;">Evaluated by <strong>${esc(res.model)}</strong>${res.usedFallback ? ' (fallback)' : ''} · ${wc} words${sess.wordCap > 0 ? ` / ${sess.wordCap} cap` : ''}</div>
         <div class="ai-text-block">${formatMathText(res.text)}</div>
       `;
     }
