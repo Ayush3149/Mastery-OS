@@ -67,6 +67,7 @@ import {
   exportAIProblemBank,
   importAIProblemBank
 } from './ai.js';
+import { openSyllabusImportModal } from './syllabus_ai.js';
 
 const nowInit = new Date();
 
@@ -509,6 +510,27 @@ dom.elMain.addEventListener('click', async (e) => {
 
   if (e.target.closest('[data-sess-ai-critique]') && state.activeSession) {
     return openDraftCritiqueModal(state.activeSession, openModal, showToast);
+  }
+
+  if (e.target.closest('[data-open-ai-syllabus]')) {
+    return openSyllabusImportModal(
+      { category: state.syllabusCategory },
+      openModal,
+      closeModal,
+      showToast,
+      render
+    );
+  }
+
+  const aiSylSubBtn = e.target.closest('[data-open-ai-syllabus-sub]');
+  if (aiSylSubBtn) {
+    return openSyllabusImportModal(
+      { subjectId: aiSylSubBtn.dataset.openAiSyllabusSub, category: state.syllabusCategory },
+      openModal,
+      closeModal,
+      showToast,
+      render
+    );
   }
 
   const aiFinderBtn = e.target.closest('[data-ai-finder]');
