@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="m1-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#131C31"/>
+      <stop offset="100%" stop-color="#0B1120"/>
+    </linearGradient>
+    <radialGradient id="m1-sheen" cx="50%" cy="0%" r="65%">
+      <stop offset="0%" stop-color="#E2E8F0" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#E2E8F0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="m1-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#94A3B8" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#334155" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0.4"/>
+    </linearGradient>
+    <linearGradient id="m1-hero" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="m1-arm" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#94A3B8"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#m1-bg)"/>
+  <rect width="512" height="512" rx="116" fill="url(#m1-sheen)"/>
+  <rect x="1" y="1" width="510" height="510" rx="115" fill="none" stroke="url(#m1-rim)" stroke-width="2"/>
+  <rect x="126" y="148" width="48" height="216" fill="#1E293B"/>
+  <rect x="338" y="148" width="48" height="216" fill="#334155"/>
+  <path d="M386 148 H338 L256 259 V324 Z" fill="url(#m1-arm)"/>
+  <path d="M126 148 H174 L256 259 V324 Z" fill="url(#m1-hero)"/>
+</svg>
