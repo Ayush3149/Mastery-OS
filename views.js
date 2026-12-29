@@ -202,9 +202,12 @@ async function renderSubjectsDashboard(state, dom) {
       <button type="button" class="filter-pill ${cat === 'personal' ? 'active' : ''}" data-syl-cat="personal">Personal (${persSubs.length})</button>
     </div>
     ${buildStatsStrip('category', cat, catTopics, subMap, errCounts)}
-    <div class="btn-row-2" style="margin-bottom:14px;">
+    <div class="btn-row-2" style="margin-bottom:8px;">
       <button type="button" class="btn dash-tool-btn" data-open-subview="reports">Calendar & Reports</button>
       <button type="button" class="btn dash-tool-btn" data-open-subview="triage">Exam Triage</button>
+    </div>
+    <div style="margin-bottom:14px;">
+      <button type="button" class="btn ai-import-cta" data-open-ai-syllabus="1">AI Import Syllabus (PDF / CBSE)</button>
     </div>
   `;
 
@@ -214,7 +217,7 @@ async function renderSubjectsDashboard(state, dom) {
         <h2>${cat === 'personal' ? 'No Personal Tracks Yet' : 'Your Academic Syllabus is Empty'}</h2>
         <p>${cat === 'personal'
           ? 'Add independent tracks like Russian, coding projects, or reading with either a 5-Pillar mode or Custom milestones.'
-          : 'Add your school subjects with their Subject Mode, or load a starter layout to test the 5-Pillar gates.'}</p>
+          : 'Add your school subjects manually, import directly from an official CBSE / NCERT PDF with AI, or load a starter layout.'}</p>
         <div class="stack-btns">
           <button class="btn btn-primary" data-click="open-add-subject">+ Add ${cat === 'personal' ? 'Personal Track' : 'Academic Subject'}</button>
           ${cat === 'academics' ? '<button class="btn" data-click="load-starter">Load Starter Syllabus (PCM + CS + English)</button>' : ''}
@@ -284,13 +287,16 @@ async function renderSubjectView(state, dom) {
       </div>
     </div>
     ${buildStatsStrip('subject', subject.id, topics, subMap, errCounts)}
+    <div style="margin-bottom:14px;">
+      <button type="button" class="btn ai-import-cta" data-open-ai-syllabus-sub="${esc(subject.id)}">AI Import Chapter / Syllabus (PDF)</button>
+    </div>
   `;
 
   if (chapters.length === 0) {
     html += `
       <div class="empty-state">
         <h2>No Chapters Yet</h2>
-        <p>Add chapters or units to ${esc(subject.name)} to start tracking topic progress.</p>
+        <p>Add chapters manually or upload a chapter / CBSE syllabus PDF above to extract chapters and topics automatically.</p>
         <button class="btn btn-primary" data-click="open-add-chapter">+ Add Chapter</button>
       </div>
     `;
@@ -673,7 +679,7 @@ async function renderSettingsView(dom) {
         [DONE] Pass 3: Offline FSRS-5 & Blind Interleaved Review (Scoped & Full)<br/>
         [DONE] Custom Upgrades: Error Split, Session Calendar/Reports & Readiness Audit<br/>
         [DONE] Exam Mode: Plans Hub, E1–E4 Pillars & Cepeda Datesheet Scheduler<br/>
-        [DONE] Pass 5: Gemini BYOK AI (Pillar Override, OCR, Problem Finder & Critic)<br/>
+        [DONE] Pass 5: Gemini BYOK AI (Problems, Critique, OCR, Exam Override & PDF Syllabus Import)<br/>
         [NEXT] Pass 4: Standalone Offline PWA Install
       </p>
     </div>
