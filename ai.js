@@ -123,13 +123,20 @@ const LATEX_DROP = new Set([
 const FORMAT_RULE_PROMPT = `FORMATTING RULE: Do NOT use LaTeX delimiters ($, $$, \\(, \\), \\[, \\]) or backslash commands (\\frac, \\sqrt, \\text, \\vec, \\theta). Write clean plain Unicode math instead (e.g., x², v₀, √(2gH), θ, ω, α, π, Δ, ·, ×, ≤, ≥, ≠, →, ⇌, ±, °) and normal parentheses for fractions like (a)/(b).`;
 
 let activeFinderCtx = null;
-let activeFinderAbort = null;
-let activeFinderRunId = 0;
 let activeFinderFilter = 'all';
 let activeFinderNewIds = new Set();
 let activeFinderForm = { focus: '', count: '3', difficulty: 'auto', useGrounding: false };
 let activeHintAbort = null;
 let activeHintRunId = 0;
+
+// Persistent background job & solution-attempt trackers
+const activeFinderJobs = new Map(); // storeKey -> { runId, abortCtrl, statusText, useGrounding, scope, topicId, pillarKey }
+const activeCritiqueJobs = new Map(); // probId -> { abortCtrl, statusText }
+const attemptPhotos = new Map(); // probId -> compressed dataUrl (session memory)
+const draftAttempts = new Map(); // probId -> unsaved/typed text
+const openAttemptIds = new Set(); // probIds whose "Check My Solution" drawer is open
+let attemptSaveTimer = null;
+let finderRunCounter = 0;
 
 function esc(str = '') {
   return String(str)
@@ -147,6 +154,85 @@ function flashToast(msg) {
   el.classList.remove('hidden');
   clearTimeout(window.__masteryAiToastTimer);
   window.__masteryAiToastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+function getSubjectFocusPlaceholder(subjectName = '', mode = 'conceptual') {
+  const s = String(subjectName || '').toLowerCase();
+
+  if (/\bphys|\bmechanics|\belectro|\boptics|\bthermo/.test(s)) {
+    return 'e.g., rolling without slipping, pulley constraints, pseudo force, energy vs. momentum';
+  }
+  if (/\bchem|\borganic|\binorganic|\bphysical chem/.test(s)) {
+    return 'e.g., acidic vs. neutral KMnO4, SN1 vs. SN2 traps, hybridization exceptions, equilibrium shifts';
+  }
+  if (/\bmath|\bcalc|\balgebra|\btrig|\bgeom|\bstat/.test(s)) {
+    return 'e.g., domain restrictions, integration by parts, conic tangents, permutation cases';
+  }
+  if (/\bcomp|\bcs\b|\bpython|\bcoding|\bprogram|\binformatic|\bweb|\bdev/.test(s)) {
+    return 'e.g., recursion base cases, list/dict mutability, loop edge cases, SQL joins, time complexity';
+  }
+  if (/\benglish|\blit|\brhetoric|\bwriting|\bgrammar|\bdebate|\bessay/.test(s)) {
+    return 'e.g., debate counter-arguments, notice/letter format, tone shifts, character contrast, word-cap';
+  }
+  if (/\bbio|\bbotany|\bzoology|\banatomy/.test(s)) {
+    return 'e.g., C3 vs. C4 pathways, pedigree traps, hormone feedback loops, NCERT diagram exceptions';
+  }
+  if (/\byoga|\bpe\b|\bphysical ed|\bfitness|\bsport/.test(s)) {
+    return 'e.g., pranayama contraindications, asana benefits, biomechanical levers, training cycles';
+  }
+  if (/\bhist|\bcivics|\bpol/.test(s)) {
+    return 'e.g., cause-and-effect chronology, treaty clauses, primary source bias, comparative reforms';
+  }
+  if (/\bgeo|\bmap/.test(s)) {
+    return 'e.g., monsoon pressure belts, drainage basins, plate boundaries, climate-soil linkages';
+  }
+  if (/\becon|\baccount|\bcommerce|\bbusiness|\bfinance/.test(s)) {
+    return 'e.g., elasticity edge cases, balance-sheet adjustments, fiscal vs. monetary multipliers';
+  }
+  if (/\bhindi|\bsanskrit|\brussian|\bfrench|\bspanish|\bgerman|\bjapanese|\blang/.test(s)) {
+    return 'e.g., verb conjugations, case endings, false friends, reading comprehension traps';
+  }
+
+  if (mode === 'expression') {
+    return 'e.g., thesis strength, counter-arguments, tone & register, rubric precision';
+  }
+  if (mode === 'memory') {
+    return 'e.g., high-yield exceptions, look-alike contrasts, tables, tricky classifications';
+  }
+  if (mode === 'custom') {
+    return 'e.g., specific sub-skill, tricky rule, edge case, or drill focus';
+  }
+  return 'e.g., boundary conditions, derivations, limiting cases, or tricky sub-concepts';
+}
+
+function compressPhotoFile(file, maxDim = 1080, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type.startsWith('image/')) {
+      return reject(new Error('Please choose a valid image file.'));
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Failed to decode image.'));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 // ---------- MATH & MARKDOWN FORMATTER (ZERO-DEPENDENCY, OFFLINE) ----------
@@ -617,33 +703,51 @@ function setSavedList(key, list) {
   return saveAllSavedProblems(bank);
 }
 
+function updateSavedProblem(storeKey, probId, updater) {
+  const list = getSavedList(storeKey);
+  const item = list.find((p) => p.id === probId);
+  if (!item) return null;
+  updater(item);
+  setSavedList(storeKey, list);
+  return item;
+}
+
 export function getSavedProblemCount(scope, topicId, pillarKey) {
   if (!topicId || !pillarKey) return 0;
   return getSavedList(makeFinderKey({ scope, topicId, pillarKey })).length;
 }
 
 export function renderFinderBadge(scope, topicId, pillarKey) {
-  const count = getSavedProblemCount(scope, topicId, pillarKey);
+  if (!topicId || !pillarKey) return '';
+  const key = makeFinderKey({ scope, topicId, pillarKey });
+  const count = getSavedList(key).length;
+  const busy = activeFinderJobs.has(key);
+  if (busy) {
+    return `<span class="ai-count-badge ai-badge-busy">${count > 0 ? `${count} · …` : '…'}</span>`;
+  }
   return count > 0 ? `<span class="ai-count-badge">${count}</span>` : '';
 }
 
 function syncFinderCountBadges(scope, topicId, pillarKey) {
   if (!topicId || !pillarKey) return;
   const targetScope = scope || 'mastery';
-  const count = getSavedProblemCount(targetScope, topicId, pillarKey);
+  const key = makeFinderKey({ scope: targetScope, topicId, pillarKey });
+  const count = getSavedList(key).length;
+  const busy = activeFinderJobs.has(key);
+
   document.querySelectorAll('[data-ai-finder]').forEach((btn) => {
     const match = btn.dataset.aiTop === topicId
       && btn.dataset.aiPillar === pillarKey
       && (btn.dataset.aiScope || 'mastery') === targetScope;
     if (!match) return;
     let badge = btn.querySelector('.ai-count-badge');
-    if (count > 0) {
+    if (busy || count > 0) {
       if (!badge) {
         badge = document.createElement('span');
-        badge.className = 'ai-count-badge';
         btn.appendChild(badge);
       }
-      badge.textContent = String(count);
+      badge.className = busy ? 'ai-count-badge ai-badge-busy' : 'ai-count-badge';
+      badge.textContent = busy ? (count > 0 ? `${count} · …` : '…') : String(count);
     } else if (badge) {
       badge.remove();
     }
@@ -686,7 +790,7 @@ async function singleModelRequest(model, apiKey, {
   const parts = [];
   if (imageDataUrl) {
     const img = parseDataUrl(imageDataUrl);
-    if (!img) throw Object.assign(new Error('Invalid image format for OCR.'), { fatal: true, code: 'bad_image' });
+    if (!img) throw Object.assign(new Error('Invalid image format for vision input.'), { fatal: true, code: 'bad_image' });
     parts.push({ inline_data: img });
   }
   parts.push({ text: prompt });
@@ -1018,7 +1122,7 @@ Rules:
   });
 }
 
-// ---------- PILLAR-AWARE PROBLEM FINDER (WITH PERSISTENCE) ----------
+// ---------- PILLAR-AWARE PROBLEM FINDER (WITH PERSISTENCE & SOLUTION CRITIQUE) ----------
 
 function parseProblemItems(rawText) {
   const items = [];
@@ -1088,15 +1192,34 @@ function buildSearchLinksHtml(links) {
   `;
 }
 
-function buildFinderFormHtml(hasSaved) {
+function buildActiveJobBannerHtml(job) {
+  if (!job) return '';
+  return `
+    <div class="ai-loading-box">
+      <div class="ai-status-line">
+        <span class="ai-pulse-dot" aria-hidden="true"></span>
+        <span id="ai-finder-status">${esc(job.statusText || 'Generating problems...')}</span>
+      </div>
+      <div class="card-meta" style="margin:6px 0 0;">Safe to close this window — problems will save automatically when ready.</div>
+      <button type="button" class="btn-ghost-sm danger" data-finder-cancel="1" style="margin-top:8px;">Cancel</button>
+    </div>
+  `;
+}
+
+function buildFinderFormHtml(ctx, hasSaved, activeJob) {
   const cfg = getAIConfig();
-  const btnText = hasSaved ? '+ Generate More (Avoid Duplicates)' : 'Generate / Find Targeted Problems';
+  const focusPlaceholder = getSubjectFocusPlaceholder(ctx.subjectName, ctx.mode);
+  const idleBtnText = hasSaved ? '+ Generate More (Avoid Duplicates)' : 'Generate / Find Targeted Problems';
+  const btnText = activeJob
+    ? (activeJob.useGrounding ? 'Searching web & generating...' : 'Generating problems...')
+    : idleBtnText;
+
   return `
     <form id="form-ai-problem-finder" class="ai-gen-card">
       <div class="err-label" style="margin-bottom:8px;">${hasSaved ? 'Generate More Problems' : 'Generate Targeted Problems'}</div>
       <div class="field" style="margin-bottom:0;">
         <label for="ai-finder-focus">Specific Focus (Optional)</label>
-        <input id="ai-finder-focus" class="input" type="text" placeholder="e.g., rolling without slipping, acidic KMnO4" value="${esc(activeFinderForm.focus)}" />
+        <input id="ai-finder-focus" class="input" type="text" placeholder="${esc(focusPlaceholder)}" value="${esc(activeFinderForm.focus)}" />
       </div>
 
       <div class="ai-gen-controls">
@@ -1121,12 +1244,101 @@ function buildFinderFormHtml(hasSaved) {
           <input id="ai-finder-grounding" type="checkbox" ${activeFinderForm.useGrounding ? 'checked' : ''} />
           <span class="card-meta" style="margin:0;">Use Live Google Search Grounding (Paid Tier key only · leave unchecked on Free Tier)</span>
         </label>
-        <button id="btn-ai-finder-run" type="submit" class="btn btn-primary">${btnText}</button>
+        <button id="btn-ai-finder-run" type="submit" class="btn btn-primary" ${activeJob ? 'disabled' : ''}>${esc(btnText)}</button>
       ` : `
         <div class="lock-notice" style="margin-top:10px;">Add a free Gemini API key in <strong>Settings</strong> to generate tailored pillar problems, hints, and worked examples right inside this modal.</div>
       `}
     </form>
-    <div id="ai-finder-output" style="margin-top:12px;"></div>
+    <div id="ai-finder-output" style="margin-top:12px;">${buildActiveJobBannerHtml(activeJob)}</div>
+  `;
+}
+
+function buildAttemptPhotoPreviewHtml(probId) {
+  const src = attemptPhotos.get(probId);
+  if (!src) return '';
+  return `
+    <div class="photo-thumb-wrap" style="margin-top:8px;">
+      <img class="err-thumb" src="${src}" alt="Your solution photo" data-toggle-thumb="1" />
+      <div class="ai-ocr-row">
+        <span class="card-meta" style="margin:0;">Attached for AI Critique (tap photo to zoom)</span>
+        <button type="button" class="btn-ghost-sm danger" data-prob-rm-photo="${esc(probId)}">Remove Photo</button>
+      </div>
+    </div>
+  `;
+}
+
+function buildCritiqueBoxHtml(item, critJob) {
+  if (critJob) {
+    return `
+      <div class="ai-loading-box" style="margin-top:10px;">
+        <div class="ai-status-line">
+          <span class="ai-pulse-dot" aria-hidden="true"></span>
+          <span id="prob-crit-status-${esc(item.id)}">${esc(critJob.statusText || 'Evaluating your solution...')}</span>
+        </div>
+        <button type="button" class="btn-ghost-sm danger" data-prob-crit-cancel="${esc(item.id)}" style="margin-top:8px;">Cancel</button>
+      </div>
+    `;
+  }
+  if (!item.critique) return '';
+  const dt = item.critiqueAt
+    ? new Date(item.critiqueAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    : '';
+  const meta = [item.critiqueModel, dt].filter(Boolean).join(' · ');
+  return `
+    <div class="ai-critique-result">
+      <div class="card-top" style="margin-bottom:6px;">
+        <span class="err-label" style="margin:0;">AI Critique${meta ? ` · ${esc(meta)}` : ''}</span>
+        <button type="button" class="btn-ghost-sm danger" data-prob-clear-crit="${esc(item.id)}">Clear</button>
+      </div>
+      <div class="ai-text-block">${formatMathText(item.critique)}</div>
+    </div>
+  `;
+}
+
+function buildSolutionCheckDrawerHtml(item) {
+  const critJob = activeCritiqueJobs.get(item.id);
+  const photo = attemptPhotos.get(item.id);
+  const attemptVal = draftAttempts.has(item.id) ? draftAttempts.get(item.id) : (item.userAttempt || '');
+  const isOpen = openAttemptIds.has(item.id) || !!critJob;
+  const summaryLabel = critJob
+    ? 'My Solution · Evaluating...'
+    : item.critique
+      ? 'My Solution & AI Critique (Saved)'
+      : (attemptVal.trim() || photo)
+        ? 'Check My Solution (Draft Ready)'
+        : 'Check My Solution (Type or Photo)';
+
+  return `
+    <details class="ai-spoiler ai-attempt-details" data-attempt-details="${esc(item.id)}" ${isOpen ? 'open' : ''}>
+      <summary>${esc(summaryLabel)}</summary>
+      <div class="ai-attempt-body">
+        <textarea
+          class="textarea ai-attempt-input"
+          rows="3"
+          data-prob-attempt-text="${esc(item.id)}"
+          placeholder="Type your solution steps, reasoning, or final answer — or attach a photo of your notebook/whiteboard below..."
+        >${esc(attemptVal)}</textarea>
+
+        <div class="photo-btn-row" style="margin-top:8px;">
+          <label for="prob-cam-${esc(item.id)}" class="btn photo-pick-btn">Take Photo</label>
+          <label for="prob-gal-${esc(item.id)}" class="btn photo-pick-btn">Gallery</label>
+        </div>
+        <input id="prob-cam-${esc(item.id)}" type="file" accept="image/*" capture="environment" class="hidden" data-prob-photo-input="${esc(item.id)}" />
+        <input id="prob-gal-${esc(item.id)}" type="file" accept="image/*" class="hidden" data-prob-photo-input="${esc(item.id)}" />
+
+        <div id="prob-photo-prev-${esc(item.id)}">${buildAttemptPhotoPreviewHtml(item.id)}</div>
+
+        <button
+          type="button"
+          class="btn btn-primary"
+          style="margin-top:8px;"
+          data-prob-evaluate="${esc(item.id)}"
+          ${critJob ? 'disabled' : ''}
+        >${critJob ? 'Evaluating...' : item.critique ? 'Re-evaluate Solution with AI' : 'Evaluate My Solution with AI'}</button>
+
+        <div id="prob-critique-out-${esc(item.id)}">${buildCritiqueBoxHtml(item, critJob)}</div>
+      </div>
+    </details>
   `;
 }
 
@@ -1188,6 +1400,7 @@ function buildSavedProblemsHtml(ctx, list) {
         </div>
         ${meta ? `<div class="card-meta" style="margin:2px 0 8px;">${esc(meta)}</div>` : ''}
         <div class="ai-text-block">${formatMathText(item.prompt)}</div>
+        ${buildSolutionCheckDrawerHtml(item)}
         ${item.hint ? `
           <details class="ai-spoiler">
             <summary>Hint</summary>
@@ -1223,6 +1436,7 @@ function renderFinderRoot() {
   const list = getSavedList(ctx.storeKey);
   const links = buildSmartSearchLinks(ctx);
   const hasSaved = list.length > 0;
+  const activeJob = activeFinderJobs.get(ctx.storeKey) || null;
 
   let html = `
     <div class="session-topic-pill" style="margin-bottom:12px;">
@@ -1231,8 +1445,19 @@ function renderFinderRoot() {
   `;
 
   if (hasSaved) {
+    if (activeJob) {
+      html += `
+        <div class="ai-running-top-banner" style="margin-bottom:12px;">
+          <div class="ai-status-line">
+            <span class="ai-pulse-dot" aria-hidden="true"></span>
+            <span id="ai-finder-top-status">${esc(activeJob.statusText || 'Generating more problems...')}</span>
+          </div>
+          <button type="button" class="btn-ghost-sm danger" data-finder-cancel="1">Cancel</button>
+        </div>
+      `;
+    }
     html += buildSavedProblemsHtml(ctx, list);
-    html += buildFinderFormHtml(true);
+    html += buildFinderFormHtml(ctx, true, activeJob);
     html += `
       <details class="ai-spoiler" style="margin-top:12px;">
         <summary>Always-Free Smart Web Search Links</summary>
@@ -1245,21 +1470,186 @@ function renderFinderRoot() {
         <div class="err-label" style="margin-bottom:6px;">Always-Free Smart Web Search</div>
         ${buildSearchLinksHtml(links)}
       </div>
-      ${buildFinderFormHtml(false)}
+      ${buildFinderFormHtml(ctx, false, activeJob)}
     `;
   }
 
   root.innerHTML = html;
 }
 
+async function runProblemSolutionCritique(probId) {
+  if (!activeFinderCtx) return;
+  if (!hasAIKey()) {
+    flashToast('Add your free Gemini API key in Settings to evaluate your solution.');
+    return;
+  }
+  if (activeCritiqueJobs.has(probId)) return;
+
+  const ctx = { ...activeFinderCtx };
+  const list = getSavedList(ctx.storeKey);
+  const item = list.find((p) => p.id === probId);
+  if (!item) return;
+
+  const ta = document.querySelector(`[data-prob-attempt-text="${probId}"]`);
+  const attemptText = (ta ? ta.value : (draftAttempts.get(probId) ?? item.userAttempt ?? '')).trim();
+  const photoDataUrl = attemptPhotos.get(probId) || '';
+
+  if (!attemptText && !photoDataUrl) {
+    flashToast('Type your solution or attach a photo of your work first.');
+    ta?.focus();
+    return;
+  }
+
+  // Persist typed attempt immediately
+  draftAttempts.set(probId, attemptText);
+  updateSavedProblem(ctx.storeKey, probId, (p) => { p.userAttempt = attemptText; });
+
+  const abortCtrl = new AbortController();
+  const job = { abortCtrl, statusText: photoDataUrl ? 'Reading your solution photo & evaluating...' : 'Evaluating your solution...' };
+  activeCritiqueJobs.set(probId, job);
+  openAttemptIds.add(probId);
+
+  const isSameModalOpen = () =>
+    activeFinderCtx && activeFinderCtx.storeKey === ctx.storeKey && document.getElementById('ai-finder-root');
+
+  const updateCritiqueUI = () => {
+    if (!isSameModalOpen()) return;
+    const outBox = document.getElementById(`prob-critique-out-${probId}`);
+    const evalBtn = document.querySelector(`[data-prob-evaluate="${probId}"]`);
+    const latest = getSavedList(ctx.storeKey).find((p) => p.id === probId);
+    const liveJob = activeCritiqueJobs.get(probId);
+    if (outBox && latest) outBox.innerHTML = buildCritiqueBoxHtml(latest, liveJob);
+    if (evalBtn && latest) {
+      evalBtn.disabled = !!liveJob;
+      evalBtn.textContent = liveJob
+        ? 'Evaluating...'
+        : latest.critique
+          ? 'Re-evaluate Solution with AI'
+          : 'Evaluate My Solution with AI';
+    }
+    const det = document.querySelector(`[data-attempt-details="${probId}"] > summary`);
+    if (det && latest) {
+      det.textContent = liveJob
+        ? 'My Solution · Evaluating...'
+        : latest.critique
+          ? 'My Solution & AI Critique (Saved)'
+          : 'Check My Solution (Type or Photo)';
+    }
+  };
+
+  updateCritiqueUI();
+
+  try {
+    const cleanPrompt = cleanMathToPlain(item.prompt || '');
+    const cleanSol = cleanMathToPlain(item.solution || '');
+
+    const prompt = ctx.locked
+      ? `You are a strict Socratic exam evaluator. The student is currently inside an active Struggle Floor timer.
+Subject: ${ctx.subjectName} (${ctx.mode}) · Topic: ${ctx.topicName}
+
+PROBLEM:
+${cleanPrompt}
+
+${cleanSol ? `REFERENCE SOLUTION (PRIVATE — DO NOT LEAK):\n${cleanSol}\n` : ''}
+STUDENT'S ATTEMPT:
+${attemptText || '(See attached handwritten/notebook photo.)'}
+
+${FORMAT_RULE_PROMPT}
+CRITICAL RULE: Do NOT reveal the final numerical answer or full worked solution while the Struggle Floor is locked.
+Evaluate the student's work concisely under these exact headings:
+1. VERDICT: Correct / On the Right Track / Flawed Approach
+2. WHAT IS SOLID: Confirm which setup/equations/reasoning steps are right.
+3. WHERE IT BREAKS: Point out the exact flawed assumption, sign slip, or missing condition (without solving it for them).
+4. NEXT NUDGE: One short cue to push them forward.`
+      : `You are a strict, constructive JEE / board-exam evaluator checking a student's solution attempt.
+Subject: ${ctx.subjectName} (${ctx.mode}) · Topic: ${ctx.topicName}
+
+PROBLEM:
+${cleanPrompt}
+
+${cleanSol ? `REFERENCE SOLUTION:\n${cleanSol}\n` : ''}
+STUDENT'S ATTEMPT:
+${attemptText || '(See attached handwritten/notebook photo.)'}
+${photoDataUrl && attemptText ? '(Also inspect the attached photo of their work.)' : ''}
+
+${FORMAT_RULE_PROMPT}
+Evaluate the student's work concisely under these exact headings:
+1. VERDICT: Correct / Partially Correct / Incorrect (with quick score out of 5)
+2. WHAT YOU GOT RIGHT: Specific steps, laws, or reasoning done well.
+3. MISTAKE / GAP: Pinpoint the exact step, sign, boundary condition, or logic gap where they went wrong (or confirm full rigor if completely correct).
+4. FIX / SHARPER STEP: Concise correction of the flawed step.
+5. ERROR LOG TRAP: One short 1-line trap worth saving to their Error Log (or "None — clean solve" if flawless).`;
+
+    const res = await callGemini({
+      prompt,
+      imageDataUrl: photoDataUrl,
+      useGrounding: false,
+      temperature: 0.25,
+      timeoutMs: 40000,
+      signal: abortCtrl.signal,
+      onStatus: (msg) => {
+        job.statusText = msg;
+        const st = document.getElementById(`prob-crit-status-${probId}`);
+        if (st) st.textContent = msg;
+      }
+    });
+
+    activeCritiqueJobs.delete(probId);
+    updateSavedProblem(ctx.storeKey, probId, (p) => {
+      p.critique = res.text;
+      p.critiqueModel = res.model + (res.usedFallback ? ' (fallback)' : '');
+      p.critiqueAt = Date.now();
+    });
+
+    if (isSameModalOpen()) {
+      updateCritiqueUI();
+      flashToast('Solution evaluated.');
+    } else {
+      flashToast(`AI critique ready for "${item.title.slice(0, 32)}".`);
+    }
+  } catch (err) {
+    activeCritiqueJobs.delete(probId);
+    if (isSameModalOpen()) {
+      updateCritiqueUI();
+      const outBox = document.getElementById(`prob-critique-out-${probId}`);
+      if (outBox) {
+        outBox.innerHTML = err.cancelled
+          ? '<div class="card-meta" style="margin:8px 0 0;">Evaluation cancelled.</div>'
+          : `<div class="lock-notice" style="margin-top:8px;">${esc(err.message || 'Evaluation failed.')}</div>`;
+      }
+    }
+    if (!err.cancelled) flashToast(err.message || 'Evaluation failed.');
+  }
+}
+
 function bindFinderRootEvents(root) {
+  root.addEventListener('toggle', (e) => {
+    const det = e.target;
+    if (det && det.matches && det.matches('[data-attempt-details]')) {
+      const id = det.dataset.attemptDetails;
+      if (det.open) openAttemptIds.add(id);
+      else openAttemptIds.delete(id);
+    }
+  }, true);
+
   root.addEventListener('input', (e) => {
     if (e.target.id === 'ai-finder-focus') {
       activeFinderForm.focus = e.target.value;
+      return;
+    }
+    if (e.target.matches('[data-prob-attempt-text]') && activeFinderCtx) {
+      const probId = e.target.dataset.probAttemptText;
+      const val = e.target.value;
+      const storeKey = activeFinderCtx.storeKey;
+      draftAttempts.set(probId, val);
+      clearTimeout(attemptSaveTimer);
+      attemptSaveTimer = setTimeout(() => {
+        updateSavedProblem(storeKey, probId, (p) => { p.userAttempt = val; });
+      }, 280);
     }
   });
 
-  root.addEventListener('change', (e) => {
+  root.addEventListener('change', async (e) => {
     if (e.target.id === 'ai-finder-count') {
       activeFinderForm.count = e.target.value;
       return;
@@ -1270,6 +1660,24 @@ function bindFinderRootEvents(root) {
     }
     if (e.target.id === 'ai-finder-grounding') {
       activeFinderForm.useGrounding = e.target.checked;
+      return;
+    }
+
+    if (e.target.matches('[data-prob-photo-input]')) {
+      const probId = e.target.dataset.probPhotoInput;
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const dataUrl = await compressPhotoFile(file);
+        attemptPhotos.set(probId, dataUrl);
+        openAttemptIds.add(probId);
+        const prevBox = document.getElementById(`prob-photo-prev-${probId}`);
+        if (prevBox) prevBox.innerHTML = buildAttemptPhotoPreviewHtml(probId);
+        flashToast('Solution photo attached — tap Evaluate with AI.');
+      } catch (err) {
+        flashToast(err.message || 'Could not attach photo.');
+      }
+      e.target.value = '';
       return;
     }
 
@@ -1286,6 +1694,46 @@ function bindFinderRootEvents(root) {
 
   root.addEventListener('click', async (e) => {
     if (!activeFinderCtx) return;
+
+    if (e.target.closest('[data-finder-cancel]')) {
+      const job = activeFinderJobs.get(activeFinderCtx.storeKey);
+      if (job) job.abortCtrl.abort();
+      return;
+    }
+
+    const critCancelBtn = e.target.closest('[data-prob-crit-cancel]');
+    if (critCancelBtn) {
+      const job = activeCritiqueJobs.get(critCancelBtn.dataset.probCritCancel);
+      if (job) job.abortCtrl.abort();
+      return;
+    }
+
+    const evalBtn = e.target.closest('[data-prob-evaluate]');
+    if (evalBtn) {
+      runProblemSolutionCritique(evalBtn.dataset.probEvaluate);
+      return;
+    }
+
+    const rmPhotoBtn = e.target.closest('[data-prob-rm-photo]');
+    if (rmPhotoBtn) {
+      const probId = rmPhotoBtn.dataset.probRmPhoto;
+      attemptPhotos.delete(probId);
+      const prevBox = document.getElementById(`prob-photo-prev-${probId}`);
+      if (prevBox) prevBox.innerHTML = '';
+      return;
+    }
+
+    const clearCritBtn = e.target.closest('[data-prob-clear-crit]');
+    if (clearCritBtn) {
+      const probId = clearCritBtn.dataset.probClearCrit;
+      updateSavedProblem(activeFinderCtx.storeKey, probId, (p) => {
+        delete p.critique;
+        delete p.critiqueModel;
+        delete p.critiqueAt;
+      });
+      renderFinderRoot();
+      return;
+    }
 
     const filterBtn = e.target.closest('[data-prob-filter]');
     if (filterBtn) {
@@ -1306,6 +1754,9 @@ function bindFinderRootEvents(root) {
       const id = delBtn.dataset.probDel;
       const next = getSavedList(activeFinderCtx.storeKey).filter((p) => p.id !== id);
       activeFinderNewIds.delete(id);
+      attemptPhotos.delete(id);
+      draftAttempts.delete(id);
+      openAttemptIds.delete(id);
       setSavedList(activeFinderCtx.storeKey, next);
       syncFinderCountBadges(activeFinderCtx.scope, activeFinderCtx.topicId, activeFinderCtx.pillarKey);
       renderFinderRoot();
@@ -1314,6 +1765,11 @@ function bindFinderRootEvents(root) {
 
     if (e.target.closest('[data-prob-clear-all]')) {
       if (!confirm('Clear all saved generated problems for this pillar?')) return;
+      for (const p of getSavedList(activeFinderCtx.storeKey)) {
+        attemptPhotos.delete(p.id);
+        draftAttempts.delete(p.id);
+        openAttemptIds.delete(p.id);
+      }
       activeFinderNewIds.clear();
       activeFinderFilter = 'all';
       setSavedList(activeFinderCtx.storeKey, []);
@@ -1573,15 +2029,13 @@ ${JSON.stringify(payload)}`;
 
 export async function handleAIModalSubmit(form, showToast) {
   if (form.id === 'form-ai-problem-finder' && activeFinderCtx) {
-    if (activeFinderAbort) activeFinderAbort.abort();
-    const abortCtrl = new AbortController();
-    activeFinderAbort = abortCtrl;
-    const runId = ++activeFinderRunId;
-
     const ctx = { ...activeFinderCtx };
+    if (activeFinderJobs.has(ctx.storeKey)) return true;
+
+    const abortCtrl = new AbortController();
+    const runId = ++finderRunCounter;
+
     const existingList = getSavedList(ctx.storeKey);
-    const outEl = document.getElementById('ai-finder-output');
-    const runBtn = document.getElementById('btn-ai-finder-run');
     const focus = form.querySelector('#ai-finder-focus')?.value.trim() || '';
     const count = Math.max(1, Math.min(5, Number(form.querySelector('#ai-finder-count')?.value) || 3));
     const diffId = form.querySelector('#ai-finder-difficulty')?.value || 'auto';
@@ -1596,24 +2050,25 @@ export async function handleAIModalSubmit(form, showToast) {
       useGrounding
     };
 
+    const job = {
+      runId,
+      abortCtrl,
+      useGrounding,
+      scope: ctx.scope,
+      topicId: ctx.topicId,
+      pillarKey: ctx.pillarKey,
+      statusText: useGrounding ? 'Searching Google & building targeted problems...' : 'Starting generation...'
+    };
+    activeFinderJobs.set(ctx.storeKey, job);
+    syncFinderCountBadges(ctx.scope, ctx.topicId, ctx.pillarKey);
+
+    const isSameModalOpen = () =>
+      activeFinderCtx && activeFinderCtx.storeKey === ctx.storeKey && document.getElementById('ai-finder-root');
+
+    if (isSameModalOpen()) renderFinderRoot();
+
     const errSummary = (ctx.activeErrors || []).slice(0, 4).map((e) => `- [${e.tag}] ${e.trap}`).join('\n');
     const prevTitles = existingList.slice(-14).map((p, i) => `- ${i + 1}. ${p.title}`).join('\n');
-
-    if (runBtn) {
-      runBtn.disabled = true;
-      runBtn.textContent = useGrounding ? 'Searching web & generating...' : 'Generating problems...';
-    }
-    if (outEl) {
-      outEl.innerHTML = `
-        <div class="ai-loading-box">
-          <div id="ai-finder-status">${useGrounding ? 'Searching Google & building targeted problems...' : 'Starting generation...'}</div>
-          <button type="button" id="btn-ai-finder-cancel" class="btn-ghost-sm danger" style="margin-top:8px;">Cancel</button>
-        </div>
-      `;
-      document.getElementById('btn-ai-finder-cancel')?.addEventListener('click', () => {
-        abortCtrl.abort();
-      });
-    }
 
     try {
       const prompt = `Subject: ${ctx.subjectName} (Mode: ${ctx.mode})
@@ -1648,9 +2103,14 @@ SOLUTION:
         timeoutMs: 35000,
         signal: abortCtrl.signal,
         onStatus: (msg) => {
-          if (runId !== activeFinderRunId) return;
-          const st = document.getElementById('ai-finder-status');
-          if (st) st.textContent = msg;
+          if (activeFinderJobs.get(ctx.storeKey)?.runId !== runId) return;
+          job.statusText = msg;
+          if (isSameModalOpen()) {
+            const st = document.getElementById('ai-finder-status');
+            if (st) st.textContent = msg;
+            const topSt = document.getElementById('ai-finder-top-status');
+            if (topSt) topSt.textContent = msg;
+          }
         }
       });
 
@@ -1675,12 +2135,15 @@ SOLUTION:
         grounding: idx === 0 ? result.grounding : null
       }));
 
+      if (activeFinderJobs.get(ctx.storeKey)?.runId === runId) {
+        activeFinderJobs.delete(ctx.storeKey);
+      }
+
       const updated = [...getSavedList(ctx.storeKey), ...newRecords];
       setSavedList(ctx.storeKey, updated);
       syncFinderCountBadges(ctx.scope, ctx.topicId, ctx.pillarKey);
 
-      const isStillOpen = activeFinderCtx && activeFinderCtx.storeKey === ctx.storeKey && document.getElementById('ai-finder-root');
-      if (isStillOpen && runId === activeFinderRunId) {
+      if (isSameModalOpen()) {
         newRecords.forEach((r) => activeFinderNewIds.add(r.id));
         if (activeFinderFilter === 'solved') activeFinderFilter = 'all';
         renderFinderRoot();
@@ -1691,23 +2154,21 @@ SOLUTION:
         showToast(`Saved ${newRecords.length} new problem${newRecords.length === 1 ? '' : 's'} to ${ctx.topicName}.`);
       }
     } catch (err) {
-      if (runId !== activeFinderRunId) return true;
-      if (err.cancelled) {
-        if (outEl) outEl.innerHTML = '<div class="card-meta" style="margin:0;">Generation cancelled.</div>';
-      } else {
-        if (outEl) outEl.innerHTML = `<div class="lock-notice">${esc(err.message || 'Generation failed.')}</div>`;
-        if (showToast) showToast(err.message || 'AI request failed.');
+      if (activeFinderJobs.get(ctx.storeKey)?.runId === runId) {
+        activeFinderJobs.delete(ctx.storeKey);
       }
-    } finally {
-      if (runId === activeFinderRunId) {
-        activeFinderAbort = null;
-        const btnNow = document.getElementById('btn-ai-finder-run');
-        if (btnNow) {
-          btnNow.disabled = false;
-          const hasAny = getSavedList(ctx.storeKey).length > 0;
-          btnNow.textContent = hasAny ? '+ Generate More (Avoid Duplicates)' : 'Generate / Find Targeted Problems';
+      syncFinderCountBadges(ctx.scope, ctx.topicId, ctx.pillarKey);
+
+      if (isSameModalOpen()) {
+        renderFinderRoot();
+        const outEl = document.getElementById('ai-finder-output');
+        if (err.cancelled) {
+          if (outEl) outEl.innerHTML = '<div class="card-meta" style="margin:0;">Generation cancelled.</div>';
+        } else {
+          if (outEl) outEl.innerHTML = `<div class="lock-notice">${esc(err.message || 'Generation failed.')}</div>`;
         }
       }
+      if (!err.cancelled && showToast) showToast(err.message || 'AI request failed.');
     }
     return true;
   }
