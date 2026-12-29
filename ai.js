@@ -157,6 +157,25 @@ function flashToast(msg) {
   window.__masteryAiToastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
+function isEnglishOrExpression(ctx) {
+  if (!ctx) return false;
+  if (ctx.mode === 'expression') return true;
+  return /\benglish|\blit|\brhetoric|\bwriting|\bgrammar|\bdebate|\bessay/i.test(String(ctx.subjectName || ''));
+}
+
+function countWords(text = '') {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+function parseMaxWordLimit(str = '') {
+  const nums = String(str || '').match(/\d+/g);
+  if (!nums || !nums.length) return 0;
+  const valid = nums.map(Number).filter((n) => n >= 10 && n <= 3000);
+  return valid.length ? Math.max(...valid) : 0;
+}
+
 // ---------- DYNAMIC MODEL RELIABILITY RANKING ----------
 
 function loadModelStats() {
@@ -229,11 +248,9 @@ function scoreModelReliability(model, baseIdx, stats, now = Date.now()) {
   const fail = st.fail || 0;
   const total = ok + fail;
 
-  // Laplace-smoothed success rate + proven-working lift
   let score = (ok + 1) / (total + 2);
   if (ok > 0) score += 0.25;
 
-  // Penalize consecutive failures & active cooldown windows
   score -= Math.min(0.35, (st.streakFail || 0) * 0.08);
   if (st.cooldownUntil && now < st.cooldownUntil) {
     score -= st.lastCode === '404' ? 0.9 : 0.45;
@@ -864,10 +881,15 @@ export function getSavedProblemErrorPayload(probId) {
   const item = list.find((p) => p.id === probId);
   if (!item) return null;
   const cleanTitle = cleanMathToPlain(item.title || 'AI Problem');
+  const tags = [
+    item.marks,
+    isEnglishOrExpression(activeFinderCtx) ? item.wordLimit : ''
+  ].filter(Boolean);
+  const head = tags.length ? `${cleanTitle} [${tags.join(' · ')}]` : cleanTitle;
   const cleanPrompt = cleanMathToPlain(item.prompt || '');
   return {
     topicId: activeFinderCtx.topicId || null,
-    question: cleanPrompt ? `${cleanTitle}\n\n${cleanPrompt}` : cleanTitle
+    question: cleanPrompt ? `${head}\n\n${cleanPrompt}` : head
   };
 }
 
@@ -1281,9 +1303,27 @@ Rules:
   });
 }
 
-// ---------- PILLAR-AWARE PROBLEM FINDER (WITH PERSISTENCE & SOLUTION CRITIQUE) ----------
+// ---------- PILLAR-AWARE PROBLEM FINDER (WITH MARKS, ENGLISH WORD LIMITS & CRITIQUE) ----------
 
-function parseProblemItems(rawText) {
+function normalizeMarks(raw = '') {
+  const s = cleanMathToPlain(raw).replace(/^\*\*|\*\*$/g, '').trim();
+  if (!s) return '';
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    return Number(s) === 1 ? '1 Mark' : `${s} Marks`;
+  }
+  return s.slice(0, 24);
+}
+
+function normalizeWordLimit(raw = '') {
+  const s = cleanMathToPlain(raw).replace(/^\*\*|\*\*$/g, '').trim();
+  if (!s || /^(?:none|n\/a|na|-)$/i.test(s)) return '';
+  if (/^\d+(?:\s*[-–—]\s*\d+)?$/.test(s)) {
+    return `${s.replace(/\s*[-–—]\s*/g, '–')} words`;
+  }
+  return s.slice(0, 32);
+}
+
+function parseProblemItems(rawText, allowWordLimit = false) {
   const items = [];
   const clean = String(rawText || '').trim();
   const blocks = [];
@@ -1294,22 +1334,31 @@ function parseProblemItems(rawText) {
     if (m[1]?.trim()) blocks.push(m[1].trim());
   }
 
+  const allSecs = ['TITLE', 'DIFFICULTY', 'MARKS', 'WORD[_ ]?LIMIT', 'PROMPT', 'HINT', 'SOLUTION'];
+
   for (const block of blocks) {
-    const getSec = (name, nextNames) => {
-      const nextPat = nextNames.join('|');
-      const pat = new RegExp(`(?:^|\\n)\\s*(?:\\*\\*)?${name}(?:\\*\\*)?:\\s*([\\s\\S]*?)(?=\\n\\s*(?:\\*\\*)?(?:${nextPat})(?:\\*\\*)?:|$)`, 'i');
+    const getSec = (name) => {
+      const others = allSecs.filter((s) => s !== name).join('|');
+      const pat = new RegExp(
+        `(?:^|\\n)\\s*(?:\\*\\*)?${name}(?:\\*\\*)?:\\s*([\\s\\S]*?)(?=\\n\\s*(?:\\*\\*)?(?:${others})(?:\\*\\*)?:|$)`,
+        'i'
+      );
       const hit = block.match(pat);
       return hit ? hit[1].trim() : '';
     };
-    const title = getSec('TITLE', ['DIFFICULTY', 'PROMPT', 'HINT', 'SOLUTION']).replace(/^\*\*|\*\*$/g, '').trim();
-    const difficulty = getSec('DIFFICULTY', ['PROMPT', 'HINT', 'SOLUTION']).replace(/^\*\*|\*\*$/g, '').trim();
-    const prompt = getSec('PROMPT', ['HINT', 'SOLUTION']);
-    const hint = getSec('HINT', ['SOLUTION']);
-    const solution = getSec('SOLUTION', ['___END___']);
+    const title = getSec('TITLE').replace(/^\*\*|\*\*$/g, '').trim();
+    const difficulty = getSec('DIFFICULTY').replace(/^\*\*|\*\*$/g, '').trim();
+    const marks = normalizeMarks(getSec('MARKS'));
+    const wordLimit = allowWordLimit ? normalizeWordLimit(getSec('WORD[_ ]?LIMIT')) : '';
+    const prompt = getSec('PROMPT');
+    const hint = getSec('HINT');
+    const solution = getSec('SOLUTION');
     if (prompt || title) {
       items.push({
         title: cleanMathToPlain(title || `Problem ${items.length + 1}`).slice(0, 110),
         difficulty: cleanMathToPlain(difficulty).slice(0, 32),
+        marks,
+        wordLimit,
         prompt: prompt || block,
         hint,
         solution
@@ -1454,11 +1503,30 @@ function buildCritiqueBoxHtml(item, critJob) {
   `;
 }
 
-function buildSolutionCheckDrawerHtml(item) {
+function formatWordCountBadge(text, maxCap) {
+  const wc = countWords(text);
+  if (maxCap > 0) {
+    const over = wc - maxCap;
+    return {
+      text: over > 0 ? `${wc} / ${maxCap} words (+${over} OVER)` : `${wc} / ${maxCap} words`,
+      cls: over > 0 ? 'badge-danger' : wc > 0 ? 'badge-success' : ''
+    };
+  }
+  return {
+    text: `${wc} word${wc === 1 ? '' : 's'}`,
+    cls: ''
+  };
+}
+
+function buildSolutionCheckDrawerHtml(item, ctx) {
   const critJob = activeCritiqueJobs.get(item.id);
   const photo = attemptPhotos.get(item.id);
   const attemptVal = draftAttempts.has(item.id) ? draftAttempts.get(item.id) : (item.userAttempt || '');
   const isOpen = openAttemptIds.has(item.id) || !!critJob;
+  const showWordCounter = isEnglishOrExpression(ctx);
+  const maxCap = showWordCounter ? parseMaxWordLimit(item.wordLimit) : 0;
+  const wcInfo = showWordCounter ? formatWordCountBadge(attemptVal, maxCap) : null;
+
   const summaryLabel = critJob
     ? 'My Solution · Evaluating...'
     : item.critique
@@ -1471,11 +1539,19 @@ function buildSolutionCheckDrawerHtml(item) {
     <details class="ai-spoiler ai-attempt-details" data-attempt-details="${esc(item.id)}" ${isOpen ? 'open' : ''}>
       <summary>${esc(summaryLabel)}</summary>
       <div class="ai-attempt-body">
+        ${showWordCounter ? `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+            <span class="card-meta" style="margin:0;">${item.wordLimit ? `Target: ${esc(item.wordLimit)}` : 'Word Counter'}</span>
+            <span id="prob-wc-${esc(item.id)}" class="badge ${wcInfo.cls}" data-word-cap="${maxCap}">${esc(wcInfo.text)}</span>
+          </div>
+        ` : ''}
         <textarea
           class="textarea ai-attempt-input"
-          rows="3"
+          rows="${showWordCounter ? '5' : '3'}"
           data-prob-attempt-text="${esc(item.id)}"
-          placeholder="Type your solution steps, reasoning, or final answer — or attach a photo of your notebook/whiteboard below..."
+          placeholder="${showWordCounter
+            ? 'Write your response here (word count updates live) — or attach a photo of your handwritten draft below...'
+            : 'Type your solution steps, reasoning, or final answer — or attach a photo of your notebook/whiteboard below...'}"
         >${esc(attemptVal)}</textarea>
 
         <div class="photo-btn-row" style="margin-top:8px;">
@@ -1502,6 +1578,7 @@ function buildSolutionCheckDrawerHtml(item) {
 }
 
 function buildSavedProblemsHtml(ctx, list) {
+  const isEng = isEnglishOrExpression(ctx);
   const solvedCount = list.filter((p) => p.solved).length;
   const unsolvedCount = list.length - solvedCount;
   const filtered = list
@@ -1543,6 +1620,8 @@ function buildSavedProblemsHtml(ctx, list) {
       ? new Date(item.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
       : '';
     const meta = [item.model, dt].filter(Boolean).join(' · ');
+    const showWordLimit = isEng && !!item.wordLimit;
+    const hasMetaBadges = !!(item.marks || showWordLimit || item.difficulty);
 
     html += `
       <div class="card ai-problem-card ${item.solved ? 'ai-prob-solved' : ''}" data-prob-card="${esc(item.id)}">
@@ -1553,13 +1632,19 @@ function buildSavedProblemsHtml(ctx, list) {
           </label>
           <div class="ai-prob-actions">
             ${isNew ? '<span class="badge badge-success">NEW</span>' : ''}
-            ${item.difficulty ? `<span class="badge">${esc(item.difficulty)}</span>` : ''}
             <button type="button" class="btn-ghost-sm danger" data-prob-del="${esc(item.id)}" aria-label="Delete problem">&times;</button>
           </div>
         </div>
+        ${hasMetaBadges ? `
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin:6px 0 4px;">
+            ${item.marks ? `<span class="badge badge-conceptual">${esc(item.marks)}</span>` : ''}
+            ${showWordLimit ? `<span class="badge badge-warn">Limit: ${esc(item.wordLimit)}</span>` : ''}
+            ${item.difficulty ? `<span class="badge">${esc(item.difficulty)}</span>` : ''}
+          </div>
+        ` : ''}
         ${meta ? `<div class="card-meta" style="margin:2px 0 8px;">${esc(meta)}</div>` : ''}
         <div class="ai-text-block">${formatMathText(item.prompt)}</div>
-        ${buildSolutionCheckDrawerHtml(item)}
+        ${buildSolutionCheckDrawerHtml(item, ctx)}
         ${item.hint ? `
           <details class="ai-spoiler">
             <summary>Hint</summary>
@@ -1700,11 +1785,18 @@ async function runProblemSolutionCritique(probId) {
   try {
     const cleanPrompt = cleanMathToPlain(item.prompt || '');
     const cleanSol = cleanMathToPlain(item.solution || '');
+    const isEng = isEnglishOrExpression(ctx);
+    const wc = attemptText ? countWords(attemptText) : 0;
+    const marksLabel = item.marks || '5 Marks';
+    const wordMetaLine = isEng && item.wordLimit
+      ? `Word Limit: ${item.wordLimit}${wc > 0 ? ` (Student typed ${wc} words)` : ''}\n`
+      : (isEng && wc > 0 ? `Student typed ${wc} words\n` : '');
 
     const prompt = ctx.locked
       ? `You are a strict Socratic exam evaluator. The student is currently inside an active Struggle Floor timer.
 Subject: ${ctx.subjectName} (${ctx.mode}) · Topic: ${ctx.topicName}
-
+Weightage: ${marksLabel}
+${wordMetaLine}
 PROBLEM:
 ${cleanPrompt}
 
@@ -1717,11 +1809,12 @@ CRITICAL RULE: Do NOT reveal the final numerical answer or full worked solution 
 Evaluate the student's work concisely under these exact headings:
 1. VERDICT: Correct / On the Right Track / Flawed Approach
 2. WHAT IS SOLID: Confirm which setup/equations/reasoning steps are right.
-3. WHERE IT BREAKS: Point out the exact flawed assumption, sign slip, or missing condition (without solving it for them).
+3. WHERE IT BREAKS: Point out the exact flawed assumption, sign slip, or missing condition${isEng && item.wordLimit ? ' (and flag if they exceeded or fell way short of the word limit)' : ''} without solving it for them.
 4. NEXT NUDGE: One short cue to push them forward.`
       : `You are a strict, constructive JEE / board-exam evaluator checking a student's solution attempt.
 Subject: ${ctx.subjectName} (${ctx.mode}) · Topic: ${ctx.topicName}
-
+Weightage: ${marksLabel}
+${wordMetaLine}
 PROBLEM:
 ${cleanPrompt}
 
@@ -1732,9 +1825,9 @@ ${photoDataUrl && attemptText ? '(Also inspect the attached photo of their work.
 
 ${FORMAT_RULE_PROMPT}
 Evaluate the student's work concisely under these exact headings:
-1. VERDICT: Correct / Partially Correct / Incorrect (with quick score out of 5)
-2. WHAT YOU GOT RIGHT: Specific steps, laws, or reasoning done well.
-3. MISTAKE / GAP: Pinpoint the exact step, sign, boundary condition, or logic gap where they went wrong (or confirm full rigor if completely correct).
+1. VERDICT: Correct / Partially Correct / Incorrect — assign an exact score out of ${marksLabel}
+2. WHAT YOU GOT RIGHT: Specific steps, laws, format, or reasoning done well.
+3. MISTAKE / GAP: Pinpoint the exact step, sign, boundary condition, or logic gap${isEng && item.wordLimit ? ' (explicitly check format, expression, and adherence to the ' + item.wordLimit + ' word limit)' : ''} where marks are lost (or confirm full rigor if completely correct).
 4. FIX / SHARPER STEP: Concise correction of the flawed step.
 5. ERROR LOG TRAP: One short 1-line trap worth saving to their Error Log (or "None — clean solve" if flawless).`;
 
@@ -1800,6 +1893,15 @@ function bindFinderRootEvents(root) {
       const val = e.target.value;
       const storeKey = activeFinderCtx.storeKey;
       draftAttempts.set(probId, val);
+
+      const wcEl = document.getElementById(`prob-wc-${probId}`);
+      if (wcEl) {
+        const maxCap = Number(wcEl.dataset.wordCap) || 0;
+        const wcInfo = formatWordCountBadge(val, maxCap);
+        wcEl.textContent = wcInfo.text;
+        wcEl.className = `badge ${wcInfo.cls}`;
+      }
+
       clearTimeout(attemptSaveTimer);
       attemptSaveTimer = setTimeout(() => {
         updateSavedProblem(storeKey, probId, (p) => { p.userAttempt = val; });
@@ -1941,7 +2043,12 @@ function bindFinderRootEvents(root) {
       const id = copyBtn.dataset.probCopy;
       const item = getSavedList(activeFinderCtx.storeKey).find((p) => p.id === id);
       if (!item) return;
-      const txt = `${item.title}\n\n${cleanMathToPlain(item.prompt)}`;
+      const tags = [
+        item.marks,
+        isEnglishOrExpression(activeFinderCtx) ? item.wordLimit : ''
+      ].filter(Boolean);
+      const head = tags.length ? `${item.title} [${tags.join(' · ')}]` : item.title;
+      const txt = `${head}\n\n${cleanMathToPlain(item.prompt)}`;
       try {
         await navigator.clipboard.writeText(txt);
         const orig = copyBtn.textContent;
@@ -2200,6 +2307,7 @@ export async function handleAIModalSubmit(form, showToast) {
     const diffOpt = DIFFICULTY_OPTS.find((d) => d.id === diffId) || DIFFICULTY_OPTS[0];
     const useGrounding = !!form.querySelector('#ai-finder-grounding')?.checked;
     const pMeta = PILLAR_FINDER_META[ctx.pillarKey] || PILLAR_FINDER_META.p2;
+    const isEng = isEnglishOrExpression(ctx);
 
     activeFinderForm = {
       focus,
@@ -2239,6 +2347,7 @@ ${errSummary ? `Student's active logged traps on this topic:\n${errSummary}` : '
 ${prevTitles ? `ALREADY GENERATED (DO NOT repeat, reword, or trivially renumber these — create completely fresh scenarios/sub-cases):\n${prevTitles}` : ''}
 
 Task: Create ${count} ${pMeta.goalNoun}.
+Assign a realistic exam mark weightage (e.g., 2 Marks, 3 Marks, 4 Marks, 5 Marks) to every problem matching its depth.${isEng ? ' Because this is an English / Expression question, ALSO assign a strict board-exam word limit to every problem (e.g., 50 words for Notice/Invitation, 40–50 words for short literature answers, 120–150 words for Debate/Speech/Article/Letter/long answers).' : ''}
 ${useGrounding ? 'Search the web for real past-exam / textbook / JEE / NCERT-aligned problems and adapt or cite them accurately.' : ''}
 ${FORMAT_RULE_PROMPT}
 
@@ -2246,12 +2355,13 @@ Format EVERY item strictly using these exact delimiters so the app can hide hint
 [ITEM]
 TITLE: <short problem title>
 DIFFICULTY: <${diffOpt.id === 'auto' ? 'e.g., Standard / Tricky / PYQ / Worked Example' : diffOpt.label}>
-PROMPT:
+MARKS: <e.g., 2 Marks / 3 Marks / 5 Marks>
+${isEng ? 'WORD_LIMIT: <e.g., 50 words / 100–120 words / 120–150 words>\n' : ''}PROMPT:
 <full problem statement>
 HINT:
 <1-2 sentence principle cue without giving away the answer>
 SOLUTION:
-<concise step-by-step solution and final answer>
+<concise step-by-step solution${isEng ? ' / model answer within the word limit' : ' and final answer'}>
 [/ITEM]`;
 
       const result = await callGemini({
@@ -2272,11 +2382,13 @@ SOLUTION:
         }
       });
 
-      const parsed = parseProblemItems(result.text);
+      const parsed = parseProblemItems(result.text, isEng);
       const now = Date.now();
       const newRecords = (parsed.length ? parsed : [{
         title: `${pMeta.label.split(' · ')[0]} Set (${new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`,
         difficulty: diffOpt.id === 'auto' ? '' : diffOpt.label,
+        marks: '',
+        wordLimit: '',
         prompt: result.text,
         hint: '',
         solution: ''
@@ -2284,6 +2396,8 @@ SOLUTION:
         id: `prob_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
         title: item.title,
         difficulty: item.difficulty || (diffOpt.id === 'auto' ? '' : diffOpt.label),
+        marks: item.marks || '',
+        wordLimit: isEng ? (item.wordLimit || '') : '',
         prompt: item.prompt,
         hint: item.hint,
         solution: item.solution,
